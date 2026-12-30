@@ -70,6 +70,59 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() => _lastParsed = parsed);
   }
 
+  Future<void> _handleCutAllRadios(NetPulseProvider provider) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final res = await provider.killAllRadiosNow();
+    if (!mounted) return;
+
+    final needsAccess = res.values.any((v) => v == 'needs_accessibility');
+    if (needsAccess) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: const Color(0xFF0E1628),
+          title: const Row(
+            children: [
+              Icon(Icons.auto_fix_high_rounded, color: Color(0xFF22D3EE)),
+              SizedBox(width: 10),
+              Expanded(child: Text('Enable 1-Tap Direct Shutoff')),
+            ],
+          ),
+          content: const Text(
+            'Android 10–17 blocks third-party apps from turning off Wi-Fi and Mobile Data silently unless NetPulse Accessibility is enabled.\n\n'
+            'Enable "NetPulse AI" in Accessibility Settings once, and "Cut All Radios Now" will turn off Wi-Fi, Bluetooth, Mobile Data & Location automatically without opening option screens.',
+            style: TextStyle(fontSize: 13, color: Colors.white70),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Later'),
+            ),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF06B6D4),
+                foregroundColor: const Color(0xFF04101B),
+              ),
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                provider.openAccessibilitySettings();
+              },
+              icon: const Icon(Icons.settings_accessibility_rounded, size: 18),
+              label: const Text('Enable Auto-Toggle'),
+            ),
+          ],
+        ),
+      );
+    } else {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('All radios turned off directly!'),
+          backgroundColor: Color(0xFF059669),
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<NetPulseProvider>();
@@ -256,7 +309,9 @@ class _HomeScreenState extends State<HomeScreen> {
                                 borderRadius: BorderRadius.circular(14),
                               ),
                             ),
-                            onPressed: provider.isBusy ? null : provider.killAllRadiosNow,
+                            onPressed: provider.isBusy
+                                ? null
+                                : () => _handleCutAllRadios(provider),
                             icon: const Icon(Icons.power_settings_new_rounded, size: 19),
                             label: const Text(
                               'Cut All Radios Now',

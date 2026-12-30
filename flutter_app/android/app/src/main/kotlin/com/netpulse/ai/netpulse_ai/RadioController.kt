@@ -140,18 +140,19 @@ object RadioController {
         context: Context,
         targets: List<String>,
         turnOn: Boolean,
-        fromBackground: Boolean = false
+        fromBackground: Boolean = false,
+        allowSettingsFallback: Boolean = true
     ): Map<String, String> {
         val results = mutableMapOf<String, String>()
         val accessibilityTargets = mutableListOf<String>()
+        val hasAccessibility = RadioAccessibilityService.instance != null
+        val hasRoot = isRootAvailable()
 
         for (target in targets) {
             when (target) {
                 "dnd" -> {
                     val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                     if (nm != null && nm.isNotificationPolicyAccessGranted) {
-                        // For DND: "turn_off" radio schedule means enable DND (silence) or disable?
-                        // If user schedules "turn_off" on DND chip, we disable DND; if "turn_on", enable DND.
                         nm.setInterruptionFilter(
                             if (turnOn) NotificationManager.INTERRUPTION_FILTER_PRIORITY
                             else NotificationManager.INTERRUPTION_FILTER_ALL
@@ -159,52 +160,58 @@ object RadioController {
                         results[target] = "toggled_native"
                     } else {
                         results[target] = "needs_dnd_permission"
-                        if (!fromBackground) {
+                        if (!fromBackground && allowSettingsFallback && targets.size == 1) {
                             openIntentSafe(context, Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
                         }
                     }
                 }
                 "bluetooth" -> {
                     var done = false
-                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                        try {
-                            val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-                            val adapter = bm?.adapter
-                            if (adapter != null) {
-                                @Suppress("DEPRECATION")
-                                done = if (turnOn) adapter.enable() else adapter.disable()
-                            }
-                        } catch (_: SecurityException) {
+                    try {
+                        val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+                        val adapter = bm?.adapter
+                        if (adapter != null) {
+                            @Suppress("DEPRECATION")
+                            done = if (turnOn) adapter.enable() else adapter.disable()
                         }
+                    } catch (_: Exception) {
                     }
-                    if (!done && isRootAvailable()) {
+                    if (!done && hasRoot) {
                         done = runSuCommand("svc bluetooth ${if (turnOn) "enable" else "disable"}")
                     }
                     if (done) {
                         results[target] = "toggled_native"
-                    } else if (RadioAccessibilityService.instance != null) {
+                    } else if (hasAccessibility) {
                         accessibilityTargets.add(target)
                         results[target] = "queued_accessibility"
                     } else {
-                        results[target] = "opened_settings_panel"
-                        if (!fromBackground) {
+                        results[target] = "needs_accessibility"
+                        if (!fromBackground && allowSettingsFallback && targets.size == 1) {
                             openIntentSafe(context, Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
                         }
                     }
                 }
                 "wifi" -> {
                     var done = false
-                    if (isRootAvailable()) {
+                    try {
+                        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                        if (wm != null) {
+                            @Suppress("DEPRECATION")
+                            done = wm.setWifiEnabled(turnOn)
+                        }
+                    } catch (_: Exception) {
+                    }
+                    if (!done && hasRoot) {
                         done = runSuCommand("svc wifi ${if (turnOn) "enable" else "disable"}")
                     }
                     if (done) {
-                        results[target] = "toggled_root"
-                    } else if (RadioAccessibilityService.instance != null) {
+                        results[target] = "toggled_native"
+                    } else if (hasAccessibility) {
                         accessibilityTargets.add(target)
                         results[target] = "queued_accessibility"
                     } else {
-                        results[target] = "opened_settings_panel"
-                        if (!fromBackground) {
+                        results[target] = "needs_accessibility"
+                        if (!fromBackground && allowSettingsFallback && targets.size == 1) {
                             val panelIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                                 Intent(Settings.Panel.ACTION_WIFI)
                             } else {
@@ -216,17 +223,17 @@ object RadioController {
                 }
                 "mobile_data" -> {
                     var done = false
-                    if (isRootAvailable()) {
+                    if (hasRoot) {
                         done = runSuCommand("svc data ${if (turnOn) "enable" else "disable"}")
                     }
                     if (done) {
                         results[target] = "toggled_root"
-                    } else if (RadioAccessibilityService.instance != null) {
+                    } else if (hasAccessibility) {
                         accessibilityTargets.add(target)
                         results[target] = "queued_accessibility"
                     } else {
-                        results[target] = "opened_settings_panel"
-                        if (!fromBackground) {
+                        results[target] = "needs_accessibility"
+                        if (!fromBackground && allowSettingsFallback && targets.size == 1) {
                             val panelIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                                 Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
                             } else {
@@ -237,51 +244,58 @@ object RadioController {
                     }
                 }
                 "location" -> {
-                    if (RadioAccessibilityService.instance != null) {
+                    if (hasAccessibility) {
                         accessibilityTargets.add(target)
                         results[target] = "queued_accessibility"
                     } else {
-                        results[target] = "opened_settings_panel"
-                        if (!fromBackground) {
+                        results[target] = "needs_accessibility"
+                        if (!fromBackground && allowSettingsFallback && targets.size == 1) {
                             openIntentSafe(context, Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
                         }
                     }
                 }
                 "nfc" -> {
                     var done = false
-                    if (isRootAvailable()) {
+                    if (hasRoot) {
                         done = runSuCommand("svc nfc ${if (turnOn) "enable" else "disable"}")
                     }
                     if (done) {
                         results[target] = "toggled_root"
-                    } else if (RadioAccessibilityService.instance != null) {
+                    } else if (hasAccessibility) {
                         accessibilityTargets.add(target)
                         results[target] = "queued_accessibility"
                     } else {
-                        results[target] = "opened_settings_panel"
-                        if (!fromBackground) {
+                        results[target] = "needs_accessibility"
+                        if (!fromBackground && allowSettingsFallback && targets.size == 1) {
                             openIntentSafe(context, Intent(Settings.ACTION_NFC_SETTINGS))
                         }
                     }
                 }
                 "airplane_mode" -> {
-                    if (RadioAccessibilityService.instance != null) {
+                    if (hasRoot) {
+                        val done = runSuCommand("cmd connectivity airplane-mode ${if (turnOn) "enable" else "disable"}")
+                        if (done) {
+                            results[target] = "toggled_root"
+                            continue
+                        }
+                    }
+                    if (hasAccessibility) {
                         accessibilityTargets.add(target)
                         results[target] = "queued_accessibility"
                     } else {
-                        results[target] = "opened_settings_panel"
-                        if (!fromBackground) {
+                        results[target] = "needs_accessibility"
+                        if (!fromBackground && allowSettingsFallback && targets.size == 1) {
                             openIntentSafe(context, Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS))
                         }
                     }
                 }
                 "hotspot" -> {
-                    if (RadioAccessibilityService.instance != null) {
+                    if (hasAccessibility) {
                         accessibilityTargets.add(target)
                         results[target] = "queued_accessibility"
                     } else {
-                        results[target] = "opened_settings_panel"
-                        if (!fromBackground) {
+                        results[target] = "needs_accessibility"
+                        if (!fromBackground && allowSettingsFallback && targets.size == 1) {
                             openIntentSafe(context, Intent(Settings.ACTION_WIRELESS_SETTINGS))
                         }
                     }
@@ -303,7 +317,9 @@ object RadioController {
         }
 
         if (fromBackground) {
-            val pendingManual = results.filterValues { it == "opened_settings_panel" || it == "needs_dnd_permission" }.keys
+            val pendingManual = results.filterValues {
+                it == "needs_accessibility" || it == "needs_dnd_permission"
+            }.keys
             if (pendingManual.isNotEmpty()) {
                 postActionNotification(context, pendingManual.toList(), turnOn)
             } else {

@@ -27,9 +27,7 @@ class RadioAccessibilityService : AccessibilityService() {
         return super.onUnbind(intent)
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Handled reactively during queued Quick Settings passes
-    }
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
 
     override fun onInterrupt() {
         pendingQueue.clear()
@@ -59,26 +57,111 @@ class RadioAccessibilityService : AccessibilityService() {
             val snapshot = pendingQueue.toList()
             pendingQueue.clear()
             val root = rootInActiveWindow
+
             if (root != null) {
-                for ((target, turnOn) in snapshot) {
+                val internetTargets = snapshot.filter { it.first == "wifi" || it.first == "mobile_data" }
+                val otherTargets = snapshot.filter { it.first != "wifi" && it.first != "mobile_data" }
+
+                // First toggle non-Internet tiles directly
+                for ((target, turnOn) in otherTargets) {
                     toggleTileIfNeeded(root, target, turnOn)
                 }
+
+                // Handle Wi-Fi & Mobile Data: either direct tiles (Samsung/Xiaomi/Android 10-11) or unified "Internet" tile (Pixel/AOSP 12-17)
+                if (internetTargets.isNotEmpty()) {
+                    val hasDirectWifi = findMatchingTileNode(root, listOf("wi-fi", "wifi")) != null
+                    val hasDirectData = findMatchingTileNode(root, listOf("mobile data", "cellular")) != null
+
+                    if (hasDirectWifi || hasDirectData) {
+                        for ((target, turnOn) in internetTargets) {
+                            toggleTileIfNeeded(root, target, turnOn)
+                        }
+                        finishBatch()
+                    } else {
+                        val internetTile = findMatchingTileNode(root, listOf("internet"))
+                        if (internetTile != null) {
+                            clickNodeOrParent(internetTile)
+                            handler.postDelayed({
+                                val panelRoot = rootInActiveWindow
+                                if (panelRoot != null) {
+                                    for ((target, turnOn) in internetTargets) {
+                                        toggleSwitchInPanel(panelRoot, target, turnOn)
+                                    }
+                                    val doneBtn = findMatchingTileNode(panelRoot, listOf("done", "close"))
+                                    if (doneBtn != null) clickNodeOrParent(doneBtn)
+                                }
+                                finishBatch()
+                            }, 550)
+                        } else {
+                            finishBatch()
+                        }
+                    }
+                } else {
+                    finishBatch()
+                }
+            } else {
+                finishBatch()
             }
+        }, 700)
+    }
+
+    private fun finishBatch() {
+        handler.postDelayed({
+            performGlobalAction(GLOBAL_ACTION_BACK)
             handler.postDelayed({
                 performGlobalAction(GLOBAL_ACTION_BACK)
                 isProcessing = false
                 if (pendingQueue.isNotEmpty()) {
                     processNextBatch()
                 }
-            }, 650)
-        }, 700)
+            }, 300)
+        }, 550)
+    }
+
+    private fun toggleSwitchInPanel(root: AccessibilityNodeInfo, target: String, turnOn: Boolean) {
+        val keywords = when (target) {
+            "wifi" -> listOf("wi-fi", "wifi")
+            "mobile_data" -> listOf("mobile data", "cellular", "5g", "4g", "lte", "sim")
+            else -> listOf(target)
+        }
+        val switches = mutableListOf<AccessibilityNodeInfo>()
+        collectCheckableNodes(root, switches)
+        for (sw in switches) {
+            val rowText = collectSubtreeText(sw.parent ?: sw).lowercase()
+            if (keywords.any { rowText.contains(it) }) {
+                if (sw.isChecked != turnOn) {
+                    clickNodeOrParent(sw)
+                }
+            }
+        }
+    }
+
+    private fun collectCheckableNodes(node: AccessibilityNodeInfo, out: MutableList<AccessibilityNodeInfo>) {
+        if (node.isCheckable) {
+            out.add(node)
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectCheckableNodes(child, out)
+        }
+    }
+
+    private fun collectSubtreeText(node: AccessibilityNodeInfo?): String {
+        if (node == null) return ""
+        val sb = StringBuilder()
+        node.text?.let { sb.append(it).append(' ') }
+        node.contentDescription?.let { sb.append(it).append(' ') }
+        for (i in 0 until node.childCount) {
+            sb.append(collectSubtreeText(node.getChild(i)))
+        }
+        return sb.toString()
     }
 
     private fun toggleTileIfNeeded(root: AccessibilityNodeInfo, target: String, turnOn: Boolean) {
         val keywords = when (target) {
-            "wifi" -> listOf("wi-fi", "wifi", "internet")
+            "wifi" -> listOf("wi-fi", "wifi")
             "bluetooth" -> listOf("bluetooth")
-            "mobile_data" -> listOf("mobile data", "cellular", "5g", "internet")
+            "mobile_data" -> listOf("mobile data", "cellular", "5g")
             "location" -> listOf("location", "gps")
             "airplane_mode" -> listOf("airplane mode", "flight mode")
             "hotspot" -> listOf("hotspot", "tethering")
@@ -87,9 +170,7 @@ class RadioAccessibilityService : AccessibilityService() {
         }
 
         val node = findMatchingTileNode(root, keywords) ?: return
-        val desc = (node.contentDescription?.toString() ?: "").lowercase()
-        val text = (node.text?.toString() ?: "").lowercase()
-        val combined = "$desc $text"
+        val combined = collectSubtreeText(node).lowercase()
 
         val currentlyOn = combined.contains(" on") ||
             combined.contains("enabled") ||
@@ -107,12 +188,16 @@ class RadioAccessibilityService : AccessibilityService() {
         }
 
         if (shouldClick) {
-            var clickable: AccessibilityNodeInfo? = node
-            while (clickable != null && !clickable.isClickable) {
-                clickable = clickable.parent
-            }
-            clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            clickNodeOrParent(node)
         }
+    }
+
+    private fun clickNodeOrParent(node: AccessibilityNodeInfo) {
+        var clickable: AccessibilityNodeInfo? = node
+        while (clickable != null && !clickable.isClickable) {
+            clickable = clickable.parent
+        }
+        clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
 
     private fun findMatchingTileNode(

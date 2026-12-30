@@ -74,10 +74,17 @@ class NetPulseProvider extends ChangeNotifier {
   Future<Map<String, String>> killAllRadiosNow() async {
     isBusy = true;
     notifyListeners();
-    final targets = ['wifi', 'bluetooth', 'mobile_data', 'dnd'];
-    final res = await _native.executeTargets(targets, turnOn: false);
-    await _addLog('Sleep Shield executed: Wi-Fi, Bluetooth, Mobile Data');
-    await Future.delayed(const Duration(milliseconds: 450));
+    final targets = ['wifi', 'bluetooth', 'mobile_data', 'location', 'nfc'];
+    final res = await _native.executeTargets(
+      targets,
+      turnOn: false,
+      allowSettingsFallback: false,
+    );
+    if (status.dndPolicyGranted) {
+      await _native.executeTargets(['dnd'], turnOn: true, allowSettingsFallback: false);
+    }
+    await _addLog('Cut All Radios executed: ${res.entries.map((e) => "${e.key}=${e.value}").join(", ")}');
+    await Future.delayed(const Duration(milliseconds: 1400));
     await refreshAll();
     isBusy = false;
     notifyListeners();

@@ -24,7 +24,14 @@ class MainActivity : FlutterActivity() {
                 "executeTargets" -> {
                     val targets = call.argument<List<String>>("targets") ?: emptyList()
                     val turnOn = call.argument<Boolean>("turnOn") ?: false
-                    val res = RadioController.executeTargets(this, targets, turnOn, fromBackground = false)
+                    val allowSettingsFallback = call.argument<Boolean>("allowSettingsFallback") ?: true
+                    val res = RadioController.executeTargets(
+                        this,
+                        targets,
+                        turnOn,
+                        fromBackground = false,
+                        allowSettingsFallback = allowSettingsFallback
+                    )
                     result.success(res)
                 }
                 "scheduleExact12hAlarm" -> {

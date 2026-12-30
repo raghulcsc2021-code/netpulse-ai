@@ -16,11 +16,16 @@ class NativeRadioService {
     return const DeviceRadioStatus();
   }
 
-  Future<Map<String, String>> executeTargets(List<String> targets, {bool turnOn = false}) async {
+  Future<Map<String, String>> executeTargets(
+    List<String> targets, {
+    bool turnOn = false,
+    bool allowSettingsFallback = true,
+  }) async {
     try {
       final res = await _channel.invokeMapMethod<dynamic, dynamic>('executeTargets', {
         'targets': targets,
         'turnOn': turnOn,
+        'allowSettingsFallback': allowSettingsFallback,
       });
       if (res != null) {
         return res.map((k, v) => MapEntry(k.toString(), v.toString()));
