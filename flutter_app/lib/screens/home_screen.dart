@@ -1024,6 +1024,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 controller: _backendUrlController,
                 decoration: InputDecoration(
                   labelText: 'FastAPI Backend URL',
+                  hintText: 'http://10.0.2.2:8080',
                   filled: true,
                   fillColor: const Color(0xFF090F1D),
                   border: OutlineInputBorder(
@@ -1032,11 +1033,48 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ),
               ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  _PromptSuggestion(
+                    label: 'Emulator (10.0.2.2:8080)',
+                    onTap: () => _backendUrlController.text = 'http://10.0.2.2:8080',
+                  ),
+                  _PromptSuggestion(
+                    label: 'Localhost (127.0.0.1:8080)',
+                    onTap: () => _backendUrlController.text = 'http://127.0.0.1:8080',
+                  ),
+                  _PromptSuggestion(
+                    label: 'LAN (192.168.1.100:8080)',
+                    onTap: () => _backendUrlController.text = 'http://192.168.1.100:8080',
+                  ),
+                ],
+              ),
               const SizedBox(height: 10),
               SizedBox(
                 width: double.infinity,
                 child: FilledButton(
-                  onPressed: () => provider.updateBackendUrl(_backendUrlController.text),
+                  onPressed: () async {
+                    final messenger = ScaffoldMessenger.of(context);
+                    final url = _backendUrlController.text.trim().isEmpty
+                        ? 'http://10.0.2.2:8080'
+                        : _backendUrlController.text.trim();
+                    _backendUrlController.text = url;
+                    await provider.updateBackendUrl(url);
+                    if (mounted) {
+                      messenger.showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            provider.backendOnline
+                                ? 'Connected to FastAPI backend ($url)'
+                                : 'Saved $url (offline — using on-device AI)',
+                          ),
+                        ),
+                      );
+                    }
+                  },
                   child: const Text('Save & Test Backend Connection'),
                 ),
               ),

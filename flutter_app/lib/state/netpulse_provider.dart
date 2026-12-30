@@ -127,7 +127,9 @@ class NetPulseProvider extends ChangeNotifier {
       'Gemini 3.5 Flash executed (${turnOn ? "ON" : "OFF"}): ${targets.join(", ")}',
     );
     final usedAccessibility = res.values.any((v) => v == 'queued_accessibility');
-    await Future.delayed(Duration(milliseconds: usedAccessibility ? 2800 : 350));
+    if (usedAccessibility) {
+      await Future.delayed(const Duration(milliseconds: 1100));
+    }
     await refreshAll();
     isBusy = false;
     notifyListeners();
@@ -142,7 +144,9 @@ class NetPulseProvider extends ChangeNotifier {
       '${turnOn ? "Enabled" : "Turned off"} ${targetId.replaceAll("_", " ").toUpperCase()} (${res[targetId] ?? "done"})',
     );
     final usedAccessibility = res.values.any((v) => v == 'queued_accessibility');
-    await Future.delayed(Duration(milliseconds: usedAccessibility ? 2200 : 350));
+    if (usedAccessibility) {
+      await Future.delayed(const Duration(milliseconds: 900));
+    }
     await refreshAll();
     isBusy = false;
     notifyListeners();
@@ -163,7 +167,9 @@ class NetPulseProvider extends ChangeNotifier {
     }
     await _addLog('Cut All Radios executed: ${res.entries.map((e) => "${e.key}=${e.value}").join(", ")}');
     final usedAccessibility = res.values.any((v) => v == 'queued_accessibility');
-    await Future.delayed(Duration(milliseconds: usedAccessibility ? 2800 : 350));
+    if (usedAccessibility) {
+      await Future.delayed(const Duration(milliseconds: 1100));
+    }
     await refreshAll();
     isBusy = false;
     notifyListeners();

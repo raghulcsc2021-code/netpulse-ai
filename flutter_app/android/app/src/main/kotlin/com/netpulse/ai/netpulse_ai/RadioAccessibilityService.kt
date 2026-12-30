@@ -53,7 +53,6 @@ class RadioAccessibilityService : AccessibilityService() {
         val roots = mutableListOf<AccessibilityNodeInfo>()
         try {
             val winList = windows
-            // Prioritize SystemUI windows (Quick Settings & Internet/Bluetooth dialogs)
             for (w in winList) {
                 val r = w.root ?: continue
                 if (r.packageName?.toString() == "com.android.systemui" ||
@@ -96,17 +95,14 @@ class RadioAccessibilityService : AccessibilityService() {
                 it.first == "wifi" || it.first == "mobile_data"
             }
 
-            // Step 1: Sequentially press simple direct tiles (Location, NFC, Hotspot, Airplane Mode)
             processSimpleTilesSequentially(simpleTargets, 0) {
-                // Step 2: Handle Bluetooth (direct tile OR Android 14-17 Bluetooth dialog)
                 handleBluetoothStep(btTarget) {
-                    // Step 3: Handle Wi-Fi & Mobile Data (Internet dialog OR direct tiles)
                     handleInternetStep(internetTargets) {
                         finishBatch()
                     }
                 }
             }
-        }, 850)
+        }, 350)
     }
 
     private fun processSimpleTilesSequentially(
@@ -133,14 +129,14 @@ class RadioAccessibilityService : AccessibilityService() {
                     if (aiNode != null) pressTileWithTouch(aiNode)
                     handler.postDelayed({
                         processSimpleTilesSequentially(targets, index + 1, onComplete)
-                    }, 350)
+                    }, 120)
                 }
             }
             return
         }
         handler.postDelayed({
             processSimpleTilesSequentially(targets, index + 1, onComplete)
-        }, if (tapped) 380L else 60L)
+        }, if (tapped) 120L else 0L)
     }
 
     private fun handleBluetoothStep(btTarget: Pair<String, Boolean>?, onDone: () -> Unit) {
@@ -177,14 +173,14 @@ class RadioAccessibilityService : AccessibilityService() {
 
         pressTileWithTouch(btTile)
 
-        // Wait to see if Android 14-17 opened a Bluetooth Quick Settings dialog
+        // Check if Android 14-17 opened a Bluetooth Quick Settings dialog
         handler.postDelayed({
             val dialogRoots = getQuickSettingsRoots()
             for (dRoot in dialogRoots) {
                 val switches = mutableListOf<AccessibilityNodeInfo>()
                 collectCheckableNodes(dRoot, switches)
                 val btSwitch = switches.firstOrNull { sw ->
-                    val txt = collectSubtreeText(sw.parent ?: sw).lowercase()
+                    val txt = getSwitchRowText(sw)
                     txt.contains("bluetooth") || txt.contains("use bluetooth")
                 }
                 if (btSwitch != null) {
@@ -199,13 +195,13 @@ class RadioAccessibilityService : AccessibilityService() {
                                 break
                             }
                         }
-                        handler.postDelayed(onDone, 350)
-                    }, 320)
+                        handler.postDelayed(onDone, 140)
+                    }, 140)
                     return@postDelayed
                 }
             }
             onDone()
-        }, 600)
+        }, 280)
     }
 
     private fun handleInternetStep(
@@ -239,9 +235,9 @@ class RadioAccessibilityService : AccessibilityService() {
                             break
                         }
                     }
-                    handler.postDelayed(onDone, 350)
+                    handler.postDelayed(onDone, 140)
                 }
-            }, 650)
+            }, 320)
             return
         }
 
@@ -267,7 +263,7 @@ class RadioAccessibilityService : AccessibilityService() {
         }
         handler.postDelayed({
             toggleDirectInternetSequentially(targets, index + 1, onComplete)
-        }, if (tapped) 380L else 60L)
+        }, if (tapped) 120L else 0L)
     }
 
     private fun toggleInternetSwitchesSequentially(
@@ -287,7 +283,7 @@ class RadioAccessibilityService : AccessibilityService() {
         }
         handler.postDelayed({
             toggleInternetSwitchesSequentially(targets, index + 1, onComplete)
-        }, 380)
+        }, 140)
     }
 
     private fun finishBatch() {
@@ -299,8 +295,13 @@ class RadioAccessibilityService : AccessibilityService() {
                 if (pendingQueue.isNotEmpty()) {
                     processNextBatch()
                 }
-            }, 340)
-        }, 350)
+            }, 120)
+        }, 120)
+    }
+
+    private fun getSwitchRowText(sw: AccessibilityNodeInfo): String {
+        val row = sw.parent?.parent ?: sw.parent ?: sw
+        return (collectSubtreeText(row) + " " + collectSubtreeText(sw)).lowercase()
     }
 
     private fun toggleSwitchInPanel(root: AccessibilityNodeInfo, target: String, turnOn: Boolean): Boolean {
@@ -312,7 +313,7 @@ class RadioAccessibilityService : AccessibilityService() {
         val switches = mutableListOf<AccessibilityNodeInfo>()
         collectCheckableNodes(root, switches)
         for (sw in switches) {
-            val rowText = collectSubtreeText(sw.parent ?: sw).lowercase()
+            val rowText = getSwitchRowText(sw)
             if (keywords.any { rowText.contains(it) }) {
                 if (sw.isChecked != turnOn) {
                     pressSwitchOrTouch(sw)
@@ -394,22 +395,32 @@ class RadioAccessibilityService : AccessibilityService() {
     }
 
     private fun pressTileWithTouch(node: AccessibilityNodeInfo) {
+        // Walk up to the clickable tile container so bounds are the exact tile center
+        var targetNode: AccessibilityNodeInfo = node
+        var p: AccessibilityNodeInfo? = node
+        while (p != null) {
+            if (p.isClickable) {
+                targetNode = p
+                break
+            }
+            p = p.parent
+        }
+
         val rect = Rect()
-        node.getBoundsInScreen(rect)
+        targetNode.getBoundsInScreen(rect)
+        if (rect.width() <= 0 || rect.height() <= 0) {
+            node.getBoundsInScreen(rect)
+        }
         if (rect.width() > 0 && rect.height() > 0) {
             val cx = rect.centerX().toFloat()
             val cy = rect.centerY().toFloat()
             val path = Path().apply { moveTo(cx, cy) }
-            val stroke = GestureDescription.StrokeDescription(path, 0, 50)
+            val stroke = GestureDescription.StrokeDescription(path, 0, 25)
             val gesture = GestureDescription.Builder().addStroke(stroke).build()
             val dispatched = dispatchGesture(gesture, null, null)
             if (dispatched) return
         }
-        var clickable: AccessibilityNodeInfo? = node
-        while (clickable != null && !clickable.isClickable) {
-            clickable = clickable.parent
-        }
-        clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
 
     private fun findMatchingTileNode(
