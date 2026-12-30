@@ -8,6 +8,7 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -38,6 +39,13 @@ class RadioAccessibilityService : AccessibilityService() {
     private var isProcessing = false
     private var lastEventHintMs = 0L
 
+    // Event-driven Direct Settings Panel state (zero-delay hardware switching)
+    private var activeDirectTarget: String? = null
+    private var activeDirectTurnOn: Boolean = false
+    private var activeDirectClicked: Boolean = false
+    private var activeDirectCallback: ((Boolean) -> Unit)? = null
+    private var activeDirectTimeout: Runnable? = null
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -46,12 +54,14 @@ class RadioAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         instance = null
+        clearDirectWait()
         onServiceConnectionChanged?.invoke(false)
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         instance = null
+        clearDirectWait()
         onServiceConnectionChanged?.invoke(false)
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
@@ -60,9 +70,18 @@ class RadioAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkg = event.packageName?.toString() ?: return
+
+        // Zero-delay event-driven click when our Direct Settings Panel/Activity appears
+        val directTarget = activeDirectTarget
+        if (directTarget != null && !activeDirectClicked &&
+            (pkg == "com.android.settings" || pkg == "com.android.systemui")
+        ) {
+            handler.post { tryClickActiveDirectTarget() }
+        }
+
         if (pkg == "com.android.systemui" || pkg == "com.android.settings") {
             val now = System.currentTimeMillis()
-            if (now - lastEventHintMs > 400L) {
+            if (now - lastEventHintMs > 300L) {
                 lastEventHintMs = now
                 onSystemUiStateHint?.invoke()
             }
@@ -70,9 +89,18 @@ class RadioAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        clearDirectWait()
         pendingBatches.clear()
         isProcessing = false
         onAutomationEvent?.invoke("idle", "Automation interrupted", emptyMap())
+    }
+
+    private fun clearDirectWait() {
+        activeDirectTimeout?.let { handler.removeCallbacks(it) }
+        activeDirectTimeout = null
+        activeDirectTarget = null
+        activeDirectClicked = false
+        activeDirectCallback = null
     }
 
     fun enqueueToggles(
@@ -102,7 +130,6 @@ class RadioAccessibilityService : AccessibilityService() {
         val roots = mutableListOf<AccessibilityNodeInfo>()
         try {
             val winList = windows ?: emptyList()
-            // Strictly prioritize SystemUI windows (Quick Settings shade & QS dialogs)
             for (w in winList) {
                 val r = w.root ?: continue
                 val pkg = r.packageName?.toString() ?: ""
@@ -110,7 +137,6 @@ class RadioAccessibilityService : AccessibilityService() {
                     roots.add(r)
                 }
             }
-            // Some OEMs render QS dialogs inside TYPE_APPLICATION_OVERLAY / TYPE_SYSTEM
             if (roots.isEmpty()) {
                 for (w in winList) {
                     val r = w.root ?: continue
@@ -149,7 +175,7 @@ class RadioAccessibilityService : AccessibilityService() {
         }
         handler.postDelayed({
             waitForSystemUiReady(attempt + 1, maxAttempts, onReady)
-        }, 90L)
+        }, 70L)
     }
 
     private fun waitForHardwareState(
@@ -170,7 +196,7 @@ class RadioAccessibilityService : AccessibilityService() {
         }
         handler.postDelayed({
             waitForHardwareState(target, expectedOn, attempt + 1, maxAttempts, onDone)
-        }, 120L)
+        }, 90L)
     }
 
     private fun processNextBatch() {
@@ -182,7 +208,6 @@ class RadioAccessibilityService : AccessibilityService() {
         val batch = pendingBatches.removeAt(0)
         val batchResults = mutableMapOf<String, String>()
 
-        // Re-check hardware state right before opening Quick Settings.
         val needed = mutableListOf<Pair<String, Boolean>>()
         for ((target, turnOn) in batch.targets) {
             if (isTargetAlreadyDesired(target, turnOn)) {
@@ -206,26 +231,242 @@ class RadioAccessibilityService : AccessibilityService() {
         val actionWord = if (needed.first().second) "ON" else "OFF"
         onAutomationEvent?.invoke("running", "Automating $actionWord for: $labelList", batchResults)
 
+        // Separate Direct Settings targets (wifi, bluetooth, mobile_data) from QS-only tiles (location, nfc, etc.)
+        val directTargets = needed.filter {
+            it.first == "wifi" || it.first == "bluetooth" || it.first == "mobile_data"
+        }
+        val simpleTargets = needed.filter {
+            it.first != "wifi" && it.first != "bluetooth" && it.first != "mobile_data"
+        }
+
+        // Fast path: if only Wi-Fi / Bluetooth / Mobile Data are needed, go STRAIGHT to zero-delay Direct Settings Panel!
+        if (simpleTargets.isEmpty()) {
+            runDirectSettingsSequence(directTargets, 0, batchResults) {
+                returnToAppAndFinish(batchResults, batch.onComplete)
+            }
+            return
+        }
+
+        // Otherwise handle QS-only tiles first, then execute guaranteed zero-delay Direct Settings Panel for Wi-Fi / BT / Data
         performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
-
-        waitForSystemUiReady(0, 14) {
-            val simpleTargets = needed.filter {
-                it.first != "wifi" && it.first != "mobile_data" && it.first != "bluetooth"
-            }
-            val btTarget = needed.firstOrNull { it.first == "bluetooth" }
-            val internetTargets = needed.filter {
-                it.first == "wifi" || it.first == "mobile_data"
-            }
-
-            // First try on page 1; if any simple tile isn't found, swipe to page 2 once and retry missing tiles.
+        waitForSystemUiReady(0, 12) {
             processSimpleTilesSequentially(simpleTargets, 0, batchResults, allowSwipeForMissing = true) {
-                handleBluetoothStep(btTarget, batchResults) {
-                    handleInternetStep(internetTargets, batchResults) {
-                        finishBatch(batchResults, batch.onComplete)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+                }
+                handler.postDelayed({
+                    runDirectSettingsSequence(directTargets, 0, batchResults) {
+                        returnToAppAndFinish(batchResults, batch.onComplete)
                     }
+                }, 120L)
+            }
+        }
+    }
+
+    /**
+     * NEW ZERO-DELAY DIRECT SETTINGS PANEL METHOD:
+     * Launches the exact Android Settings Panel / Activity for Wi-Fi, Bluetooth, or Mobile Data
+     * with NO_ANIMATION, waits for onAccessibilityEvent (0ms polling latency), flips the master
+     * switch via ACTION_CLICK (instant), confirms real hardware state, and closes straight back.
+     */
+    private fun runDirectSettingsSequence(
+        targets: List<Pair<String, Boolean>>,
+        index: Int,
+        batchResults: MutableMap<String, String>,
+        onComplete: () -> Unit
+    ) {
+        if (index >= targets.size) {
+            onComplete()
+            return
+        }
+        val (target, turnOn) = targets[index]
+        if (isTargetAlreadyDesired(target, turnOn)) {
+            batchResults[target] = if (turnOn) "already_on" else "already_off"
+            runDirectSettingsSequence(targets, index + 1, batchResults, onComplete)
+            return
+        }
+
+        val intent = buildDirectSettingsIntent(target)
+        if (intent == null) {
+            batchResults[target] = "unsupported_direct_panel"
+            runDirectSettingsSequence(targets, index + 1, batchResults, onComplete)
+            return
+        }
+
+        onAutomationEvent?.invoke(
+            "running",
+            "Direct switching ${target.replace("_", " ").uppercase()} ${if (turnOn) "ON" else "OFF"}...",
+            batchResults
+        )
+
+        clearDirectWait()
+        activeDirectTarget = target
+        activeDirectTurnOn = turnOn
+        activeDirectClicked = false
+        activeDirectCallback = { matched ->
+            batchResults[target] = if (matched) "toggled_direct_settings" else "toggle_unverified"
+            // Close the Settings panel/activity immediately
+            val activePkg = rootInActiveWindow?.packageName?.toString()
+            if (activePkg == "com.android.settings" || activePkg == "com.android.systemui") {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+            }
+            handler.postDelayed({
+                runDirectSettingsSequence(targets, index + 1, batchResults, onComplete)
+            }, 90L)
+        }
+
+        val timeoutRunnable = Runnable {
+            val cb = activeDirectCallback
+            clearDirectWait()
+            val matched = isTargetAlreadyDesired(target, turnOn)
+            cb?.invoke(matched)
+        }
+        activeDirectTimeout = timeoutRunnable
+        handler.postDelayed(timeoutRunnable, 1800L)
+
+        try {
+            intent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                    Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+            )
+            startActivity(intent)
+        } catch (_: Exception) {
+            val cb = activeDirectCallback
+            clearDirectWait()
+            cb?.invoke(false)
+        }
+    }
+
+    private fun buildDirectSettingsIntent(target: String): Intent? {
+        return when (target) {
+            "wifi" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                Intent(Settings.Panel.ACTION_WIFI)
+            } else {
+                Intent(Settings.ACTION_WIFI_SETTINGS)
+            }
+            "mobile_data" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+            } else {
+                Intent(Settings.ACTION_DATA_ROAMING_SETTINGS)
+            }
+            "bluetooth" -> Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+            else -> null
+        }
+    }
+
+    private fun tryClickActiveDirectTarget() {
+        val target = activeDirectTarget ?: return
+        val turnOn = activeDirectTurnOn
+        if (activeDirectClicked) return
+
+        // If hardware is already in the desired state, finish immediately!
+        if (isTargetAlreadyDesired(target, turnOn)) {
+            val cb = activeDirectCallback
+            clearDirectWait()
+            cb?.invoke(true)
+            return
+        }
+
+        val roots = getSystemUiRoots()
+        val sw = findBestMasterSwitch(roots, target) ?: return
+
+        activeDirectClicked = true
+        val swState = readNodeCheckedState(sw)
+        if (swState == null || swState != turnOn) {
+            // Try instant ACTION_CLICK on switch or its clickable row first
+            val clicked = performInstantClick(sw)
+            if (!clicked) {
+                pressTileWithTouch(sw)
+            }
+        }
+
+        // Verify hardware state quickly; handle confirmation dialog if OEM asks
+        waitForHardwareState(target, turnOn, 0, 8) { matched ->
+            if (matched) {
+                val cb = activeDirectCallback
+                clearDirectWait()
+                cb?.invoke(true)
+            } else {
+                val confirmed = tryConfirmDialog(turnOn)
+                if (confirmed) {
+                    waitForHardwareState(target, turnOn, 0, 6) { cMatch ->
+                        val cb = activeDirectCallback
+                        clearDirectWait()
+                        cb?.invoke(cMatch)
+                    }
+                } else {
+                    val cb = activeDirectCallback
+                    clearDirectWait()
+                    cb?.invoke(isTargetAlreadyDesired(target, turnOn))
                 }
             }
         }
+    }
+
+    private fun findBestMasterSwitch(
+        roots: List<AccessibilityNodeInfo>,
+        target: String
+    ): AccessibilityNodeInfo? {
+        // 1. Exact keyword row match across Settings / SystemUI windows
+        for (root in roots) {
+            val match = findSwitchInPanel(root, target)
+            if (match != null) return match
+        }
+        // 2. Fallback for dedicated single-radio Settings screens (Bluetooth / Wi-Fi):
+        // the first visible checkable switch at the top is the master toggle.
+        if (target == "bluetooth" || target == "wifi") {
+            for (root in roots) {
+                val switches = mutableListOf<AccessibilityNodeInfo>()
+                collectCheckableNodes(root, switches)
+                val firstVisible = switches.firstOrNull { it.isVisibleToUser && it.isEnabled }
+                if (firstVisible != null) return firstVisible
+            }
+        }
+        return null
+    }
+
+    private fun performInstantClick(node: AccessibilityNodeInfo): Boolean {
+        if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return true
+        }
+        var p: AccessibilityNodeInfo? = node.parent
+        var depth = 0
+        while (p != null && depth < 4) {
+            if (p.isClickable && p.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return true
+            }
+            p = p.parent
+            depth++
+        }
+        return false
+    }
+
+    private fun returnToAppAndFinish(
+        batchResults: Map<String, String>,
+        onComplete: ((Map<String, String>) -> Unit)?
+    ) {
+        handler.postDelayed({
+            try {
+                val launch = packageManager.getLaunchIntentForPackage(packageName)
+                if (launch != null) {
+                    launch.addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_NO_ANIMATION
+                    )
+                    startActivity(launch)
+                }
+            } catch (_: Exception) {
+            }
+            onAutomationEvent?.invoke("completed", "Automation finished", batchResults)
+            onComplete?.invoke(batchResults)
+            isProcessing = false
+            if (pendingBatches.isNotEmpty()) {
+                handler.post { processNextBatch() }
+            }
+        }, 80L)
     }
 
     private fun swipeQuickSettings(horizontalNext: Boolean, onDone: () -> Unit) {
@@ -237,19 +478,18 @@ class RadioAccessibilityService : AccessibilityService() {
                 moveTo(w * 0.82f, h * 0.28f)
                 lineTo(w * 0.18f, h * 0.28f)
             } else {
-                // Vertical expand pull-down inside Quick Settings
                 moveTo(w * 0.50f, h * 0.16f)
                 lineTo(w * 0.50f, h * 0.55f)
             }
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 220)
+        val stroke = GestureDescription.StrokeDescription(path, 0, 200)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         val ok = dispatchGesture(gesture, null, null)
         if (!ok) {
             onDone()
             return
         }
-        handler.postDelayed(onDone, 360L)
+        handler.postDelayed(onDone, 320L)
     }
 
     private fun processSimpleTilesSequentially(
@@ -265,7 +505,6 @@ class RadioAccessibilityService : AccessibilityService() {
         }
         val (target, turnOn) = targets[index]
 
-        // Hardware-state gate right before touching UI.
         if (isTargetAlreadyDesired(target, turnOn)) {
             batchResults[target] = if (turnOn) "already_on" else "already_off"
             processSimpleTilesSequentially(targets, index + 1, batchResults, allowSwipeForMissing, onComplete)
@@ -277,7 +516,6 @@ class RadioAccessibilityService : AccessibilityService() {
 
         if (tile == null) {
             if (allowSwipeForMissing) {
-                // Some OEMs keep Location / NFC / Hotspot on QS page 2 or expanded shade.
                 swipeQuickSettings(horizontalNext = true) {
                     val page2Tile = findTargetTile(getSystemUiRoots(), target)
                     if (page2Tile != null) {
@@ -326,7 +564,6 @@ class RadioAccessibilityService : AccessibilityService() {
             return
         }
 
-        // Only rely on UI node checked/state when hardware state is unreadable (e.g. Hotspot on Android 13+)
         if (hw == null) {
             val nodeState = readNodeCheckedState(tile)
             if (nodeState != null && nodeState == turnOn) {
@@ -335,7 +572,6 @@ class RadioAccessibilityService : AccessibilityService() {
                 return
             }
             if (nodeState == null && !turnOn) {
-                // Ambiguous unreadable tile: don't blindly toggle it ON
                 batchResults[target] = "state_unknown_skipped"
                 onDone()
                 return
@@ -354,7 +590,6 @@ class RadioAccessibilityService : AccessibilityService() {
                 batchResults[target] = "toggled_accessibility"
                 onDone()
             } else {
-                // Check for OEM confirmation dialog (e.g. Airplane Mode / NFC / Location)
                 val confirmed = tryConfirmDialog(turnOn)
                 if (confirmed) {
                     waitForHardwareState(target, turnOn, 0, 5) { confirmedMatch ->
@@ -405,288 +640,13 @@ class RadioAccessibilityService : AccessibilityService() {
         for (root in getSystemUiRoots()) {
             val btn = findClickableTextNode(root, keywords)
             if (btn != null) {
-                pressTileWithTouch(btn)
+                if (!performInstantClick(btn)) {
+                    pressTileWithTouch(btn)
+                }
                 return true
             }
         }
         return false
-    }
-
-    private fun handleBluetoothStep(
-        btTarget: Pair<String, Boolean>?,
-        batchResults: MutableMap<String, String>,
-        onDone: () -> Unit
-    ) {
-        if (btTarget == null) {
-            onDone()
-            return
-        }
-        val (_, turnOn) = btTarget
-        if (isTargetAlreadyDesired("bluetooth", turnOn)) {
-            batchResults["bluetooth"] = if (turnOn) "already_on" else "already_off"
-            onDone()
-            return
-        }
-
-        val btTile = findTargetTile(getSystemUiRoots(), "bluetooth")
-        if (btTile == null) {
-            // Try page 2 once in case Bluetooth tile was moved
-            swipeQuickSettings(horizontalNext = true) {
-                val p2Tile = findTargetTile(getSystemUiRoots(), "bluetooth")
-                if (p2Tile == null) {
-                    batchResults["bluetooth"] = "tile_not_found"
-                    onDone()
-                } else {
-                    executeBluetoothTileTap(p2Tile, turnOn, batchResults, onDone)
-                }
-            }
-            return
-        }
-        executeBluetoothTileTap(btTile, turnOn, batchResults, onDone)
-    }
-
-    private fun executeBluetoothTileTap(
-        btTile: AccessibilityNodeInfo,
-        turnOn: Boolean,
-        batchResults: MutableMap<String, String>,
-        onDone: () -> Unit
-    ) {
-        if (isTargetAlreadyDesired("bluetooth", turnOn)) {
-            batchResults["bluetooth"] = if (turnOn) "already_on" else "already_off"
-            onDone()
-            return
-        }
-        onAutomationEvent?.invoke(
-            "running",
-            "Turning Bluetooth ${if (turnOn) "ON" else "OFF"}...",
-            batchResults
-        )
-        pressTileWithTouch(btTile)
-
-        // Wait up to ~360ms: direct-toggle OEMs flip BT hardware immediately;
-        // Android 14-17 Pixel/AOSP opens a Bluetooth QS dialog with a switch.
-        waitForHardwareState("bluetooth", turnOn, 0, 3) { matched ->
-            if (matched) {
-                batchResults["bluetooth"] = "toggled_accessibility"
-                onDone()
-                return@waitForHardwareState
-            }
-            // Check for Android 14-17 Bluetooth QS dialog
-            val dialogSw = findSwitchInRoots(getSystemUiRoots(), "bluetooth")
-            if (dialogSw != null) {
-                val swState = readNodeCheckedState(dialogSw)
-                if (swState == null || swState != turnOn) {
-                    pressSwitchOrTouch(dialogSw)
-                }
-                waitForHardwareState("bluetooth", turnOn, 0, 6) { dialogMatched ->
-                    batchResults["bluetooth"] = if (dialogMatched) "toggled_accessibility" else "toggle_unverified"
-                    tapDoneButtonIfPresent {
-                        onDone()
-                    }
-                }
-            } else {
-                // Poll a bit longer in case hardware radio transition is slow
-                waitForHardwareState("bluetooth", turnOn, 0, 5) { lateMatched ->
-                    batchResults["bluetooth"] = if (lateMatched) "toggled_accessibility" else "toggle_unverified"
-                    onDone()
-                }
-            }
-        }
-    }
-
-    private fun handleInternetStep(
-        internetTargets: List<Pair<String, Boolean>>,
-        batchResults: MutableMap<String, String>,
-        onDone: () -> Unit
-    ) {
-        if (internetTargets.isEmpty()) {
-            onDone()
-            return
-        }
-        val needed = mutableListOf<Pair<String, Boolean>>()
-        for ((t, turnOn) in internetTargets) {
-            if (isTargetAlreadyDesired(t, turnOn)) {
-                batchResults[t] = if (turnOn) "already_on" else "already_off"
-            } else {
-                needed.add(t to turnOn)
-            }
-        }
-        if (needed.isEmpty()) {
-            onDone()
-            return
-        }
-
-        val roots = getSystemUiRoots()
-        if (roots.isEmpty()) {
-            for ((t, _) in needed) batchResults[t] = "systemui_unavailable"
-            onDone()
-            return
-        }
-
-        val internetTile = findTargetTile(roots, "internet")
-        if (internetTile != null) {
-            onAutomationEvent?.invoke("running", "Opening Internet panel for Wi-Fi / Mobile Data...", batchResults)
-            pressTileWithTouch(internetTile)
-            waitForInternetPanel(0, 10) {
-                toggleInternetSwitchesSequentially(needed, 0, batchResults) {
-                    tapDoneButtonIfPresent {
-                        onDone()
-                    }
-                }
-            }
-            return
-        }
-
-        // OEMs with standalone Wi-Fi and Mobile Data tiles (Samsung, Xiaomi, OnePlus)
-        toggleDirectInternetSequentially(needed, 0, batchResults, onDone)
-    }
-
-    private fun waitForInternetPanel(attempt: Int, maxAttempts: Int, onReady: () -> Unit) {
-        val roots = getSystemUiRoots()
-        val hasSwitch = roots.any { root ->
-            val switches = mutableListOf<AccessibilityNodeInfo>()
-            collectCheckableNodes(root, switches)
-            switches.isNotEmpty() || findClickableTextNode(root, listOf("done")) != null
-        }
-        if (hasSwitch || attempt >= maxAttempts) {
-            onReady()
-            return
-        }
-        handler.postDelayed({
-            waitForInternetPanel(attempt + 1, maxAttempts, onReady)
-        }, 100L)
-    }
-
-    private fun toggleDirectInternetSequentially(
-        targets: List<Pair<String, Boolean>>,
-        index: Int,
-        batchResults: MutableMap<String, String>,
-        onComplete: () -> Unit
-    ) {
-        if (index >= targets.size) {
-            onComplete()
-            return
-        }
-        val (target, turnOn) = targets[index]
-        if (isTargetAlreadyDesired(target, turnOn)) {
-            batchResults[target] = if (turnOn) "already_on" else "already_off"
-            toggleDirectInternetSequentially(targets, index + 1, batchResults, onComplete)
-            return
-        }
-
-        val tile = findTargetTile(getSystemUiRoots(), target)
-        if (tile == null) {
-            batchResults[target] = "tile_not_found"
-            toggleDirectInternetSequentially(targets, index + 1, batchResults, onComplete)
-            return
-        }
-
-        onAutomationEvent?.invoke(
-            "running",
-            "Toggling ${target.replace("_", " ").uppercase()} ${if (turnOn) "ON" else "OFF"}...",
-            batchResults
-        )
-        pressTileWithTouch(tile)
-        waitForHardwareState(target, turnOn, 0, 6) { matched ->
-            batchResults[target] = if (matched) "toggled_accessibility" else "toggle_unverified"
-            toggleDirectInternetSequentially(targets, index + 1, batchResults, onComplete)
-        }
-    }
-
-    private fun toggleInternetSwitchesSequentially(
-        targets: List<Pair<String, Boolean>>,
-        index: Int,
-        batchResults: MutableMap<String, String>,
-        onComplete: () -> Unit
-    ) {
-        if (index >= targets.size) {
-            onComplete()
-            return
-        }
-        val (target, turnOn) = targets[index]
-        if (isTargetAlreadyDesired(target, turnOn)) {
-            batchResults[target] = if (turnOn) "already_on" else "already_off"
-            toggleInternetSwitchesSequentially(targets, index + 1, batchResults, onComplete)
-            return
-        }
-
-        val sw = findSwitchInRoots(getSystemUiRoots(), target)
-        if (sw == null) {
-            batchResults[target] = "switch_not_found"
-            toggleInternetSwitchesSequentially(targets, index + 1, batchResults, onComplete)
-            return
-        }
-
-        onAutomationEvent?.invoke(
-            "running",
-            "Switching ${target.replace("_", " ").uppercase()} ${if (turnOn) "ON" else "OFF"}...",
-            batchResults
-        )
-        pressSwitchOrTouch(sw)
-        waitForHardwareState(target, turnOn, 0, 6) { matched ->
-            if (matched) {
-                batchResults[target] = "toggled_accessibility"
-                toggleInternetSwitchesSequentially(targets, index + 1, batchResults, onComplete)
-            } else {
-                // Handle confirmation dialog (e.g., "Turn off mobile data?" on some OEMs)
-                val confirmed = tryConfirmDialog(turnOn)
-                if (confirmed) {
-                    waitForHardwareState(target, turnOn, 0, 6) { cMatch ->
-                        batchResults[target] = if (cMatch) "toggled_accessibility" else "toggle_unverified"
-                        toggleInternetSwitchesSequentially(targets, index + 1, batchResults, onComplete)
-                    }
-                } else {
-                    batchResults[target] = "toggle_unverified"
-                    toggleInternetSwitchesSequentially(targets, index + 1, batchResults, onComplete)
-                }
-            }
-        }
-    }
-
-    private fun tapDoneButtonIfPresent(onDone: () -> Unit) {
-        var tapped = false
-        for (r in getSystemUiRoots()) {
-            val doneBtn = findClickableTextNode(r, listOf("done", "close"))
-            if (doneBtn != null) {
-                pressTileWithTouch(doneBtn)
-                tapped = true
-                break
-            }
-        }
-        handler.postDelayed(onDone, if (tapped) 220L else 60L)
-    }
-
-    private fun finishBatch(
-        batchResults: Map<String, String>,
-        onComplete: ((Map<String, String>) -> Unit)?
-    ) {
-        handler.postDelayed({
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
-            } else {
-                // Only send BACK if SystemUI is still the active/foreground window
-                val activePkg = rootInActiveWindow?.packageName?.toString()
-                if (activePkg == "com.android.systemui") {
-                    performGlobalAction(GLOBAL_ACTION_BACK)
-                }
-            }
-            handler.postDelayed({
-                onAutomationEvent?.invoke("completed", "Automation finished", batchResults)
-                onComplete?.invoke(batchResults)
-                isProcessing = false
-                if (pendingBatches.isNotEmpty()) {
-                    processNextBatch()
-                }
-            }, 220L)
-        }, 120L)
-    }
-
-    private fun findSwitchInRoots(roots: List<AccessibilityNodeInfo>, target: String): AccessibilityNodeInfo? {
-        for (root in roots) {
-            val sw = findSwitchInPanel(root, target)
-            if (sw != null) return sw
-        }
-        return null
     }
 
     private fun getSwitchRowText(sw: AccessibilityNodeInfo): String {
@@ -698,6 +658,7 @@ class RadioAccessibilityService : AccessibilityService() {
         val switches = mutableListOf<AccessibilityNodeInfo>()
         collectCheckableNodes(root, switches)
         for (sw in switches) {
+            if (!sw.isVisibleToUser) continue
             val rowText = getSwitchRowText(sw)
             val matched = when (target) {
                 "wifi" -> Regex("\\bwi-?fi\\b").containsMatchIn(rowText)
@@ -823,17 +784,6 @@ class RadioAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun pressSwitchOrTouch(node: AccessibilityNodeInfo) {
-        var clickable: AccessibilityNodeInfo? = node
-        while (clickable != null && !clickable.isClickable) {
-            clickable = clickable.parent
-        }
-        val clicked = clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
-        if (!clicked) {
-            pressTileWithTouch(node)
-        }
-    }
-
     private fun pressTileWithTouch(node: AccessibilityNodeInfo) {
         var targetNode: AccessibilityNodeInfo = node
         var p: AccessibilityNodeInfo? = node
@@ -854,7 +804,7 @@ class RadioAccessibilityService : AccessibilityService() {
             val cx = rect.centerX().toFloat()
             val cy = rect.centerY().toFloat()
             val path = Path().apply { moveTo(cx, cy) }
-            val stroke = GestureDescription.StrokeDescription(path, 0, 30)
+            val stroke = GestureDescription.StrokeDescription(path, 0, 25)
             val gesture = GestureDescription.Builder().addStroke(stroke).build()
             val dispatched = dispatchGesture(gesture, null, null)
             if (dispatched) return
