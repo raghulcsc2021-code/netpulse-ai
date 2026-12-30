@@ -3,6 +3,7 @@ package com.netpulse.ai.netpulse_ai
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
+import android.net.VpnService
 import android.os.Build
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
@@ -25,12 +26,14 @@ class MainActivity : FlutterActivity() {
                     val targets = call.argument<List<String>>("targets") ?: emptyList()
                     val turnOn = call.argument<Boolean>("turnOn") ?: false
                     val allowSettingsFallback = call.argument<Boolean>("allowSettingsFallback") ?: true
+                    val virtualOnly = call.argument<Boolean>("virtualOnly") ?: true
                     val res = RadioController.executeTargets(
                         this,
                         targets,
                         turnOn,
                         fromBackground = false,
-                        allowSettingsFallback = allowSettingsFallback
+                        allowSettingsFallback = allowSettingsFallback,
+                        virtualOnly = virtualOnly
                     )
                     result.success(res)
                 }
@@ -109,6 +112,15 @@ class MainActivity : FlutterActivity() {
                 "requestShizukuPermission" -> {
                     RadioController.requestShizukuPermission()
                     result.success(true)
+                }
+                "prepareVpnGuard" -> {
+                    val intent = VpnService.prepare(this)
+                    if (intent != null) {
+                        startActivityForResult(intent, 1003)
+                        result.success(false)
+                    } else {
+                        result.success(true)
+                    }
                 }
                 else -> result.notImplemented()
             }

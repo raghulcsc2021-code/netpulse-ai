@@ -144,6 +144,8 @@ class DeviceRadioStatus {
     this.rootAvailable = false,
     this.shizukuAvailable = false,
     this.shizukuGranted = false,
+    this.vpnGuardActive = false,
+    this.vpnPermissionGranted = false,
   });
 
   final bool wifi;
@@ -163,15 +165,17 @@ class DeviceRadioStatus {
   final bool rootAvailable;
   final bool shizukuAvailable;
   final bool shizukuGranted;
+  final bool vpnGuardActive;
+  final bool vpnPermissionGranted;
 
   bool isTargetOn(String id) {
     switch (id) {
       case 'wifi':
-        return wifi;
+        return wifi && !vpnGuardActive;
       case 'bluetooth':
         return bluetooth;
       case 'mobile_data':
-        return mobileData;
+        return mobileData && !vpnGuardActive;
       case 'dnd':
         return dnd;
       case 'location':
@@ -206,6 +210,8 @@ class DeviceRadioStatus {
       rootAvailable: map['root_available'] == true,
       shizukuAvailable: map['shizuku_available'] == true,
       shizukuGranted: map['shizuku_granted'] == true,
+      vpnGuardActive: map['vpn_guard_active'] == true,
+      vpnPermissionGranted: map['vpn_permission_granted'] == true,
     );
   }
 }

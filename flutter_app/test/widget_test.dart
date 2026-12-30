@@ -40,14 +40,24 @@ class FakeNativeRadioService extends NativeRadioService {
     List<String> targets, {
     bool turnOn = false,
     bool allowSettingsFallback = true,
+    bool virtualOnly = true,
   }) async {
     calls.add({
       'targets': targets,
       'turnOn': turnOn,
       'allowSettingsFallback': allowSettingsFallback,
+      'virtualOnly': virtualOnly,
     });
     if (targets.contains('dnd')) {
       return {'dnd': dndGranted ? 'toggled_native' : 'needs_dnd_permission'};
+    }
+    if (virtualOnly) {
+      return {
+        for (final t in targets)
+          t: (t == 'wifi' || t == 'mobile_data')
+              ? 'toggled_virtual_vpn'
+              : 'toggled_virtual_native',
+      };
     }
     return {
       for (final t in targets)
@@ -152,13 +162,31 @@ void main() {
     );
   });
 
-  test('killAllRadiosNow turns off all radios directly when Accessibility is enabled', () async {
+  test('killAllRadiosNow uses Virtual Silent Mode by default without opening tiles', () async {
+    final fakeNative = FakeNativeRadioService(accessibilityEnabled: false, dndGranted: true);
+    final provider = NetPulseProvider(
+      nativeService: fakeNative,
+      aiService: AiBackendService(baseUrl: 'http://127.0.0.1:59999'),
+    );
+    await provider.init();
+    expect(provider.virtualOnly, isTrue);
+
+    final res = await provider.killAllRadiosNow();
+    expect(res['wifi'], 'toggled_virtual_vpn');
+    expect(res['mobile_data'], 'toggled_virtual_vpn');
+    expect(res['bluetooth'], 'toggled_virtual_native');
+    expect(fakeNative.calls.first['virtualOnly'], isTrue);
+    expect(provider.lastVerificationPassed, isTrue);
+  });
+
+  test('killAllRadiosNow turns off all radios via Accessibility when virtualOnly is false', () async {
     final fakeNative = FakeNativeRadioService(accessibilityEnabled: true, dndGranted: true);
     final provider = NetPulseProvider(
       nativeService: fakeNative,
       aiService: AiBackendService(baseUrl: 'http://127.0.0.1:59999'),
     );
     await provider.init();
+    await provider.setVirtualOnly(false);
     final res = await provider.killAllRadiosNow();
 
     expect(res.values.every((v) => v == 'queued_accessibility'), isTrue);
@@ -179,6 +207,7 @@ void main() {
       aiService: AiBackendService(baseUrl: 'http://127.0.0.1:59999'),
     );
     await provider.init();
+    await provider.setVirtualOnly(false);
     await provider.executeTargetsNow(['wifi', 'bluetooth'], turnOn: false);
 
     expect(fakeNative.verifyCalls, 2);
@@ -188,13 +217,16 @@ void main() {
     expect(provider.lastVerificationSummary, contains('Verified OFF'));
   });
 
-  testWidgets('Cut All Radios Now shows 1-tap Accessibility setup when not enabled', (tester) async {
+  testWidgets('Cut All Radios Now shows 1-tap Accessibility setup when virtualOnly is false', (tester) async {
     final fakeNative = FakeNativeRadioService(accessibilityEnabled: false);
     final provider = NetPulseProvider(
       nativeService: fakeNative,
       aiService: AiBackendService(baseUrl: 'http://127.0.0.1:59999'),
     );
-    await tester.runAsync(() => provider.init());
+    await tester.runAsync(() async {
+      await provider.init();
+      await provider.setVirtualOnly(false);
+    });
 
     await tester.pumpWidget(
       ChangeNotifierProvider<NetPulseProvider>.value(

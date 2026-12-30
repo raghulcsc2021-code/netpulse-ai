@@ -15,6 +15,7 @@ import android.location.LocationManager
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.VpnService
 import android.net.wifi.WifiManager
 import android.nfc.NfcAdapter
 import android.os.BatteryManager
@@ -88,6 +89,12 @@ object RadioController {
         val shizukuAvailable = isShizukuAvailable()
         val shizukuGranted = isShizukuGranted()
 
+        val vpnGranted = try {
+            VpnService.prepare(context) == null
+        } catch (_: Throwable) {
+            false
+        }
+
         return mapOf(
             "wifi" to wifiOn,
             "bluetooth" to btOn,
@@ -107,7 +114,9 @@ object RadioController {
             "notification_permission_granted" to notifPermGranted,
             "root_available" to isRootAvailable(),
             "shizuku_available" to shizukuAvailable,
-            "shizuku_granted" to shizukuGranted
+            "shizuku_granted" to shizukuGranted,
+            "vpn_guard_active" to NetPulseVpnGuardService.isActive,
+            "vpn_permission_granted" to vpnGranted
         )
     }
 
@@ -160,11 +169,28 @@ object RadioController {
         targets: List<String>,
         turnOn: Boolean,
         fromBackground: Boolean = false,
-        allowSettingsFallback: Boolean = true
+        allowSettingsFallback: Boolean = true,
+        virtualOnly: Boolean = true
     ): Map<String, String> {
         val results = mutableMapOf<String, String>()
         val accessibilityTargets = mutableListOf<String>()
         val hasAccessibility = RadioAccessibilityService.instance != null
+        val vpnGranted = try {
+            VpnService.prepare(context) == null
+        } catch (_: Throwable) {
+            false
+        }
+
+        if (turnOn && (targets.contains("wifi") || targets.contains("mobile_data")) && NetPulseVpnGuardService.isActive) {
+            try {
+                context.startService(
+                    Intent(context, NetPulseVpnGuardService::class.java).apply {
+                        action = NetPulseVpnGuardService.ACTION_STOP
+                    }
+                )
+            } catch (_: Exception) {
+            }
+        }
 
         for (target in targets) {
             when (target) {
@@ -178,7 +204,7 @@ object RadioController {
                         results[target] = "toggled_virtual_native"
                     } else {
                         results[target] = "needs_dnd_permission"
-                        if (!fromBackground && allowSettingsFallback && targets.size == 1) {
+                        if (!virtualOnly && !fromBackground && allowSettingsFallback && targets.size == 1) {
                             openIntentSafe(context, Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
                         }
                     }
@@ -200,9 +226,11 @@ object RadioController {
                     }
                     if (status != null) {
                         results[target] = status
-                    } else if (hasAccessibility) {
+                    } else if (!virtualOnly && hasAccessibility) {
                         accessibilityTargets.add(target)
                         results[target] = "queued_accessibility"
+                    } else if (virtualOnly) {
+                        results[target] = "os_restricted_android13_plus"
                     } else {
                         results[target] = "needs_accessibility"
                         if (!fromBackground && allowSettingsFallback && targets.size == 1) {
@@ -225,7 +253,20 @@ object RadioController {
                     }
                     if (status != null) {
                         results[target] = status
-                    } else if (hasAccessibility) {
+                    } else if (!turnOn && virtualOnly) {
+                        if (vpnGranted) {
+                            context.startService(
+                                Intent(context, NetPulseVpnGuardService::class.java).apply {
+                                    action = NetPulseVpnGuardService.ACTION_START
+                                }
+                            )
+                            results[target] = "toggled_virtual_vpn"
+                        } else {
+                            results[target] = "needs_vpn_permission"
+                        }
+                    } else if (turnOn && virtualOnly) {
+                        results[target] = "toggled_virtual_vpn"
+                    } else if (!virtualOnly && hasAccessibility) {
                         accessibilityTargets.add(target)
                         results[target] = "queued_accessibility"
                     } else {
@@ -244,7 +285,20 @@ object RadioController {
                     val status = runPrivilegedCommand("svc data ${if (turnOn) "enable" else "disable"}")
                     if (status != null) {
                         results[target] = status
-                    } else if (hasAccessibility) {
+                    } else if (!turnOn && virtualOnly) {
+                        if (vpnGranted) {
+                            context.startService(
+                                Intent(context, NetPulseVpnGuardService::class.java).apply {
+                                    action = NetPulseVpnGuardService.ACTION_START
+                                }
+                            )
+                            results[target] = "toggled_virtual_vpn"
+                        } else {
+                            results[target] = "needs_vpn_permission"
+                        }
+                    } else if (turnOn && virtualOnly) {
+                        results[target] = "toggled_virtual_vpn"
+                    } else if (!virtualOnly && hasAccessibility) {
                         accessibilityTargets.add(target)
                         results[target] = "queued_accessibility"
                     } else {
@@ -263,9 +317,11 @@ object RadioController {
                     val status = runPrivilegedCommand("settings put secure location_mode ${if (turnOn) 3 else 0}")
                     if (status != null) {
                         results[target] = status
-                    } else if (hasAccessibility) {
+                    } else if (!virtualOnly && hasAccessibility) {
                         accessibilityTargets.add(target)
                         results[target] = "queued_accessibility"
+                    } else if (virtualOnly) {
+                        results[target] = "os_restricted"
                     } else {
                         results[target] = "needs_accessibility"
                         if (!fromBackground && allowSettingsFallback && targets.size == 1) {
@@ -277,9 +333,11 @@ object RadioController {
                     val status = runPrivilegedCommand("svc nfc ${if (turnOn) "enable" else "disable"}")
                     if (status != null) {
                         results[target] = status
-                    } else if (hasAccessibility) {
+                    } else if (!virtualOnly && hasAccessibility) {
                         accessibilityTargets.add(target)
                         results[target] = "queued_accessibility"
+                    } else if (virtualOnly) {
+                        results[target] = "os_restricted"
                     } else {
                         results[target] = "needs_accessibility"
                         if (!fromBackground && allowSettingsFallback && targets.size == 1) {
@@ -291,9 +349,11 @@ object RadioController {
                     val status = runPrivilegedCommand("cmd connectivity airplane-mode ${if (turnOn) "enable" else "disable"}")
                     if (status != null) {
                         results[target] = status
-                    } else if (hasAccessibility) {
+                    } else if (!virtualOnly && hasAccessibility) {
                         accessibilityTargets.add(target)
                         results[target] = "queued_accessibility"
+                    } else if (virtualOnly) {
+                        results[target] = "os_restricted"
                     } else {
                         results[target] = "needs_accessibility"
                         if (!fromBackground && allowSettingsFallback && targets.size == 1) {
@@ -302,9 +362,11 @@ object RadioController {
                     }
                 }
                 "hotspot" -> {
-                    if (hasAccessibility) {
+                    if (!virtualOnly && hasAccessibility) {
                         accessibilityTargets.add(target)
                         results[target] = "queued_accessibility"
+                    } else if (virtualOnly) {
+                        results[target] = "os_restricted"
                     } else {
                         results[target] = "needs_accessibility"
                         if (!fromBackground && allowSettingsFallback && targets.size == 1) {
@@ -324,13 +386,13 @@ object RadioController {
             }
         }
 
-        if (accessibilityTargets.isNotEmpty()) {
+        if (!virtualOnly && accessibilityTargets.isNotEmpty()) {
             RadioAccessibilityService.instance?.enqueueToggles(accessibilityTargets, turnOn)
         }
 
         if (fromBackground) {
             val pendingManual = results.filterValues {
-                it == "needs_accessibility" || it == "needs_dnd_permission"
+                it == "needs_accessibility" || it == "needs_dnd_permission" || it == "needs_vpn_permission"
             }.keys
             if (pendingManual.isNotEmpty()) {
                 postActionNotification(context, pendingManual.toList(), turnOn)
@@ -350,11 +412,13 @@ object RadioController {
         val status = getDeviceStatus(context)
         val mismatches = mutableListOf<String>()
         val targetStates = mutableMapOf<String, Boolean>()
+        val vpnActive = NetPulseVpnGuardService.isActive
 
         for (t in targets) {
             val actual = status[t] as? Boolean ?: false
-            targetStates[t] = actual
-            if (t != "hotspot" && actual != expectedOn) {
+            val virtuallyCut = !expectedOn && (t == "wifi" || t == "mobile_data") && vpnActive
+            targetStates[t] = if (virtuallyCut) false else actual
+            if (t != "hotspot" && actual != expectedOn && !virtuallyCut) {
                 mismatches.add(t)
             }
         }
@@ -362,7 +426,8 @@ object RadioController {
         return mapOf(
             "verified" to mismatches.isEmpty(),
             "mismatches" to mismatches,
-            "states" to targetStates
+            "states" to targetStates,
+            "vpn_guard_active" to vpnActive
         )
     }
 

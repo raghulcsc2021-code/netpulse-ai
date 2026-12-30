@@ -17,11 +17,13 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   int _tabIndex = 0;
   late Timer _clockTimer;
+  late Timer _hwTimer;
   DateTime _now = DateTime.now();
   final TextEditingController _aiPromptController = TextEditingController();
   final TextEditingController _backendUrlController = TextEditingController();
   final TextEditingController _geminiKeyController = TextEditingController();
   bool _obscureGeminiKey = true;
+  bool _syncedInitialControllers = false;
   AiParsedScheduleResult? _lastParsed;
 
   @override
@@ -30,16 +32,17 @@ class _HomeScreenState extends State<HomeScreen> {
     _clockTimer = Timer.periodic(const Duration(seconds: 15), (_) {
       if (mounted) setState(() => _now = DateTime.now());
     });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final p = context.read<NetPulseProvider>();
-      _backendUrlController.text = p.backendUrl;
-      _geminiKeyController.text = p.geminiApiKey;
+    _hwTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (mounted) {
+        context.read<NetPulseProvider>().refreshHardwareStatus();
+      }
     });
   }
 
   @override
   void dispose() {
     _clockTimer.cancel();
+    _hwTimer.cancel();
     _aiPromptController.dispose();
     _backendUrlController.dispose();
     _geminiKeyController.dispose();
@@ -79,23 +82,75 @@ class _HomeScreenState extends State<HomeScreen> {
         turnOn: parsed.schedule.turnOn,
       );
       if (!mounted) return;
-      if (res.values.any((v) => v == 'needs_accessibility')) {
+      if (res.values.any((v) => v == 'needs_vpn_permission')) {
+        await _showVpnGuardDialog(provider);
+      } else if (res.values.any((v) => v == 'needs_accessibility')) {
         await _handleCutAllRadios(provider);
       } else {
         messenger.showSnackBar(
           SnackBar(
-            content: Text('Gemini 3.5 Flash executed: ${parsed.explanation}'),
-            backgroundColor: const Color(0xFF059669),
+            content: Text(
+              provider.lastVerificationSummary ?? 'Executed: ${parsed.explanation}',
+            ),
+            backgroundColor: provider.lastVerificationPassed
+                ? const Color(0xFF059669)
+                : const Color(0xFFB45309),
           ),
         );
       }
     }
   }
 
+  Future<void> _showVpnGuardDialog(NetPulseProvider provider) async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF0E1628),
+        title: const Row(
+          children: [
+            Icon(Icons.shield_rounded, color: Color(0xFF22D3EE)),
+            SizedBox(width: 10),
+            Expanded(child: Text('Enable Virtual Radio Guard')),
+          ],
+        ),
+        content: const Text(
+          'To virtually cut off Wi-Fi & Mobile Data in the background WITHOUT opening Quick Settings tiles, allow NetPulse AI Virtual Radio Guard once.',
+          style: TextStyle(fontSize: 13, color: Colors.white70),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF06B6D4),
+              foregroundColor: const Color(0xFF04101B),
+            ),
+            onPressed: () async {
+              Navigator.of(ctx).pop();
+              final ok = await provider.prepareVpnGuard();
+              if (ok) {
+                await provider.killAllRadiosNow();
+              }
+            },
+            icon: const Icon(Icons.verified_user_rounded, size: 18),
+            label: const Text('Allow Virtual Guard'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _handleCutAllRadios(NetPulseProvider provider) async {
     final messenger = ScaffoldMessenger.of(context);
     final res = await provider.killAllRadiosNow();
     if (!mounted) return;
+
+    if (res.values.any((v) => v == 'needs_vpn_permission')) {
+      await _showVpnGuardDialog(provider);
+      return;
+    }
 
     final needsAccess = res.values.any((v) => v == 'needs_accessibility');
     if (needsAccess) {
@@ -112,7 +167,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           content: const Text(
             'Android 10–17 blocks third-party apps from turning off Wi-Fi and Mobile Data silently unless NetPulse Accessibility is enabled.\n\n'
-            'Enable "NetPulse AI" in Accessibility Settings once, and "Cut All Radios Now" will turn off Wi-Fi, Bluetooth, Mobile Data & Location automatically without opening option screens.',
+            'Enable "NetPulse AI" in Accessibility Settings once, and "Cut All Radios Now" will turn off Wi-Fi, Bluetooth, Mobile Data & Location automatically.',
             style: TextStyle(fontSize: 13, color: Colors.white70),
           ),
           actions: [
@@ -152,6 +207,15 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<NetPulseProvider>();
+    if (provider.initialized && !_syncedInitialControllers) {
+      _syncedInitialControllers = true;
+      if (_geminiKeyController.text.isEmpty && provider.geminiApiKey.isNotEmpty) {
+        _geminiKeyController.text = provider.geminiApiKey;
+      }
+      if (_backendUrlController.text.isEmpty) {
+        _backendUrlController.text = provider.backendUrl;
+      }
+    }
     final status = provider.status;
     final formatted12h = DateFormat('hh:mm a').format(_now);
 
@@ -980,14 +1044,31 @@ class _HomeScreenState extends State<HomeScreen> {
                 onTap: provider.openAccessibilitySettings,
                 actionLabel: 'Configure',
               ),
+              Material(
+                color: Colors.transparent,
+                child: SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'Virtual Silent Mode (No Tiles)',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                  ),
+                  subtitle: const Text(
+                    'Never open Quick Settings tiles — cut radios virtually in background',
+                    style: TextStyle(fontSize: 11, color: Colors.white60),
+                  ),
+                  value: provider.virtualOnly,
+                  activeTrackColor: const Color(0xFF06B6D4),
+                  onChanged: (v) => provider.setVirtualOnly(v),
+                ),
+              ),
               _PermissionTile(
-                title: 'Shizuku Virtual Silent Mode (Zero Tiles)',
-                subtitle: status.shizukuAvailable
-                    ? 'Shizuku detected — turns off Wi-Fi, BT & Data silently with no UI'
-                    : 'Optional: install Shizuku for 100% invisible background shutoff',
-                granted: status.shizukuGranted,
-                onTap: provider.requestShizukuPermission,
-                actionLabel: status.shizukuAvailable ? 'Authorize' : 'Check',
+                title: 'Virtual Radio Guard (VPN Blackhole)',
+                subtitle: status.vpnGuardActive
+                    ? 'ACTIVE — Wi-Fi & Mobile Data traffic virtually blocked'
+                    : 'Cuts Wi-Fi & Mobile Data virtually in background with zero tiles',
+                granted: status.vpnPermissionGranted,
+                onTap: provider.prepareVpnGuard,
+                actionLabel: 'Authorize',
               ),
               _PermissionTile(
                 title: 'Exact 12h AM/PM Alarms',

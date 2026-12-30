@@ -20,12 +20,14 @@ class NativeRadioService {
     List<String> targets, {
     bool turnOn = false,
     bool allowSettingsFallback = true,
+    bool virtualOnly = true,
   }) async {
     try {
       final res = await _channel.invokeMapMethod<dynamic, dynamic>('executeTargets', {
         'targets': targets,
         'turnOn': turnOn,
         'allowSettingsFallback': allowSettingsFallback,
+        'virtualOnly': virtualOnly,
       });
       if (res != null) {
         return res.map((k, v) => MapEntry(k.toString(), v.toString()));
@@ -118,5 +120,14 @@ class NativeRadioService {
     try {
       await _channel.invokeMethod('requestShizukuPermission');
     } catch (_) {}
+  }
+
+  Future<bool> prepareVpnGuard() async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('prepareVpnGuard');
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
   }
 }

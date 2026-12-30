@@ -28,6 +28,8 @@ class NetPulseProvider extends ChangeNotifier {
   String geminiModel = 'gemini-2.5-flash';
   String? lastVerificationSummary;
   bool lastVerificationPassed = true;
+  bool initialized = false;
+  bool virtualOnly = true;
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
@@ -36,6 +38,7 @@ class NetPulseProvider extends ChangeNotifier {
     geminiApiKey = prefs.getString('gemini_api_key') ?? '';
     geminiAgentEnabled = prefs.getBool('gemini_agent_enabled') ?? true;
     geminiModel = prefs.getString('gemini_model') ?? 'gemini-2.5-flash';
+    virtualOnly = prefs.getBool('virtual_only') ?? true;
     _ai.geminiApiKey = geminiApiKey;
     _ai.geminiModel = geminiModel;
     await _native.setGeminiConfig(
@@ -55,13 +58,32 @@ class NetPulseProvider extends ChangeNotifier {
     }
 
     activityLogs = prefs.getStringList('activity_logs') ?? [];
+    initialized = true;
     await refreshAll();
 
     if (!(prefs.getBool('perms_requested') ?? false)) {
       await prefs.setBool('perms_requested', true);
       await _native.requestRuntimePermissions();
-      await refreshAll();
+      await refreshHardwareStatus();
     }
+  }
+
+  Future<void> refreshHardwareStatus() async {
+    status = await _native.getDeviceStatus();
+    notifyListeners();
+  }
+
+  Future<void> setVirtualOnly(bool value) async {
+    virtualOnly = value;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('virtual_only', value);
+    notifyListeners();
+  }
+
+  Future<bool> prepareVpnGuard() async {
+    final ok = await _native.prepareVpnGuard();
+    await refreshHardwareStatus();
+    return ok;
   }
 
   Future<void> refreshAll() async {
@@ -124,6 +146,7 @@ class NetPulseProvider extends ChangeNotifier {
       targets,
       turnOn: turnOn,
       allowSettingsFallback: false,
+      virtualOnly: virtualOnly,
     );
     final usedAccessibility = res.values.any((v) => v == 'queued_accessibility');
     if (usedAccessibility) {
@@ -142,7 +165,11 @@ class NetPulseProvider extends ChangeNotifier {
   Future<Map<String, String>> toggleRadioNow(String targetId, {required bool turnOn}) async {
     isBusy = true;
     notifyListeners();
-    final res = await _native.executeTargets([targetId], turnOn: turnOn);
+    final res = await _native.executeTargets(
+      [targetId],
+      turnOn: turnOn,
+      virtualOnly: virtualOnly,
+    );
     await _addLog(
       '${turnOn ? "Enabled" : "Turned off"} ${targetId.replaceAll("_", " ").toUpperCase()} (${res[targetId] ?? "done"})',
     );
@@ -165,9 +192,15 @@ class NetPulseProvider extends ChangeNotifier {
       targets,
       turnOn: false,
       allowSettingsFallback: false,
+      virtualOnly: virtualOnly,
     );
     if (status.dndPolicyGranted) {
-      await _native.executeTargets(['dnd'], turnOn: true, allowSettingsFallback: false);
+      await _native.executeTargets(
+        ['dnd'],
+        turnOn: true,
+        allowSettingsFallback: false,
+        virtualOnly: virtualOnly,
+      );
     }
     final usedAccessibility = res.values.any((v) => v == 'queued_accessibility');
     if (usedAccessibility) {
@@ -189,14 +222,17 @@ class NetPulseProvider extends ChangeNotifier {
     var verify = await _native.verifyTargetsState(targets, expectedOn: expectedOn);
     var mismatches = (verify['mismatches'] as List<dynamic>? ?? [])
         .map((e) => e.toString())
-        .where((m) => initialResult[m] != 'needs_accessibility')
+        .where((m) =>
+            initialResult[m] != 'needs_accessibility' &&
+            initialResult[m] != 'needs_vpn_permission')
         .toList();
 
-    if (mismatches.isNotEmpty) {
+    if (mismatches.isNotEmpty && !virtualOnly) {
       final retryRes = await _native.executeTargets(
         mismatches,
         turnOn: expectedOn,
         allowSettingsFallback: false,
+        virtualOnly: virtualOnly,
       );
       if (retryRes.values.any((v) => v == 'queued_accessibility')) {
         await Future.delayed(const Duration(milliseconds: 950));
@@ -207,10 +243,12 @@ class NetPulseProvider extends ChangeNotifier {
           .toList();
     }
 
+    final vpnActive = verify['vpn_guard_active'] == true;
     lastVerificationPassed = mismatches.isEmpty;
     if (mismatches.isEmpty) {
-      lastVerificationSummary =
-          'Verified ${expectedOn ? "ON" : "OFF"}: ${targets.map((t) => t.replaceAll("_", " ").toUpperCase()).join(", ")}';
+      lastVerificationSummary = vpnActive && !expectedOn
+          ? 'Verified OFF (Virtual VPN Cut + Hardware): ${targets.map((t) => t.replaceAll("_", " ").toUpperCase()).join(", ")}'
+          : 'Verified ${expectedOn ? "ON" : "OFF"}: ${targets.map((t) => t.replaceAll("_", " ").toUpperCase()).join(", ")}';
     } else {
       lastVerificationSummary =
           'Still ${expectedOn ? "OFF" : "ON"}: ${mismatches.map((t) => t.replaceAll("_", " ").toUpperCase()).join(", ")}';
