@@ -1,9 +1,69 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:netpulse_ai/main.dart';
 import 'package:netpulse_ai/models/radio_schedule.dart';
+import 'package:netpulse_ai/screens/home_screen.dart';
 import 'package:netpulse_ai/services/ai_backend_service.dart';
+import 'package:netpulse_ai/services/native_radio_service.dart';
+import 'package:netpulse_ai/state/netpulse_provider.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class FakeNativeRadioService extends NativeRadioService {
+  FakeNativeRadioService({required this.accessibilityEnabled, this.dndGranted = true});
+
+  final bool accessibilityEnabled;
+  final bool dndGranted;
+  final List<Map<String, dynamic>> calls = [];
+
+  @override
+  Future<DeviceRadioStatus> getDeviceStatus() async {
+    return DeviceRadioStatus(
+      wifi: true,
+      bluetooth: true,
+      mobileData: true,
+      location: true,
+      nfc: true,
+      dnd: false,
+      batteryLevel: 82,
+      androidSdk: 36,
+      androidRelease: '16',
+      accessibilityEnabled: accessibilityEnabled,
+      exactAlarmGranted: true,
+      dndPolicyGranted: dndGranted,
+      rootAvailable: false,
+    );
+  }
+
+  @override
+  Future<Map<String, String>> executeTargets(
+    List<String> targets, {
+    bool turnOn = false,
+    bool allowSettingsFallback = true,
+  }) async {
+    calls.add({
+      'targets': targets,
+      'turnOn': turnOn,
+      'allowSettingsFallback': allowSettingsFallback,
+    });
+    if (targets.contains('dnd')) {
+      return {'dnd': dndGranted ? 'toggled_native' : 'needs_dnd_permission'};
+    }
+    return {
+      for (final t in targets)
+        t: accessibilityEnabled ? 'queued_accessibility' : 'needs_accessibility',
+    };
+  }
+
+  @override
+  Future<void> requestRuntimePermissions() async {}
+}
 
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
   testWidgets('NetPulse AI renders Control Hub and 12h Timers navigation', (tester) async {
     await tester.pumpWidget(const NetPulseApp());
     await tester.pump();
@@ -14,7 +74,7 @@ void main() {
   });
 
   test('12h AM/PM conversion and AI on-device NLP parser work accurately', () async {
-    final sched = RadioSchedule(
+    final schedNight = RadioSchedule(
       id: '1',
       label: 'Bedtime',
       hour12: 11,
@@ -22,8 +82,28 @@ void main() {
       period: 'PM',
       targets: ['wifi', 'bluetooth', 'mobile_data'],
     );
-    expect(sched.hour24, 23);
-    expect(sched.formattedTime12h, '11:45 PM');
+    expect(schedNight.hour24, 23);
+    expect(schedNight.formattedTime12h, '11:45 PM');
+
+    final schedMidnight = RadioSchedule(
+      id: '2',
+      label: 'Midnight',
+      hour12: 12,
+      minute: 0,
+      period: 'AM',
+      targets: ['wifi'],
+    );
+    expect(schedMidnight.hour24, 0);
+
+    final schedNoon = RadioSchedule(
+      id: '3',
+      label: 'Noon',
+      hour12: 12,
+      minute: 0,
+      period: 'PM',
+      targets: ['bluetooth'],
+    );
+    expect(schedNoon.hour24, 12);
 
     final ai = AiBackendService(baseUrl: 'http://127.0.0.1:59999');
     final parsed = await ai.parseNaturalLanguageSchedule(
@@ -33,5 +113,46 @@ void main() {
     expect(parsed.schedule.minute, 30);
     expect(parsed.schedule.period, 'PM');
     expect(parsed.schedule.repeatDaily, isTrue);
+  });
+
+  test('killAllRadiosNow turns off all radios directly when Accessibility is enabled', () async {
+    final fakeNative = FakeNativeRadioService(accessibilityEnabled: true, dndGranted: true);
+    final provider = NetPulseProvider(
+      nativeService: fakeNative,
+      aiService: AiBackendService(baseUrl: 'http://127.0.0.1:59999'),
+    );
+    await provider.init();
+    final res = await provider.killAllRadiosNow();
+
+    expect(res.values.every((v) => v == 'queued_accessibility'), isTrue);
+    expect(fakeNative.calls.first['allowSettingsFallback'], isFalse);
+    expect(fakeNative.calls.first['turnOn'], isFalse);
+    expect(fakeNative.calls.first['targets'], ['wifi', 'bluetooth', 'mobile_data', 'location', 'nfc']);
+    expect(fakeNative.calls.last['targets'], ['dnd']);
+    expect(fakeNative.calls.last['turnOn'], isTrue);
+  });
+
+  testWidgets('Cut All Radios Now shows 1-tap Accessibility setup when not enabled', (tester) async {
+    final fakeNative = FakeNativeRadioService(accessibilityEnabled: false);
+    final provider = NetPulseProvider(
+      nativeService: fakeNative,
+      aiService: AiBackendService(baseUrl: 'http://127.0.0.1:59999'),
+    );
+    await provider.init();
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<NetPulseProvider>.value(
+        value: provider,
+        child: const MaterialApp(home: HomeScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Cut All Radios Now'));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Enable 1-Tap Direct Shutoff'), findsOneWidget);
+    expect(find.text('Enable Auto-Toggle'), findsOneWidget);
   });
 }

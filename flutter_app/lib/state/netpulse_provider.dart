@@ -40,6 +40,12 @@ class NetPulseProvider extends ChangeNotifier {
 
     activityLogs = prefs.getStringList('activity_logs') ?? [];
     await refreshAll();
+
+    if (!(prefs.getBool('perms_requested') ?? false)) {
+      await prefs.setBool('perms_requested', true);
+      await _native.requestRuntimePermissions();
+      await refreshAll();
+    }
   }
 
   Future<void> refreshAll() async {
@@ -64,7 +70,8 @@ class NetPulseProvider extends ChangeNotifier {
     await _addLog(
       '${turnOn ? "Enabled" : "Turned off"} ${targetId.replaceAll("_", " ").toUpperCase()} (${res[targetId] ?? "done"})',
     );
-    await Future.delayed(const Duration(milliseconds: 350));
+    final usedAccessibility = res.values.any((v) => v == 'queued_accessibility');
+    await Future.delayed(Duration(milliseconds: usedAccessibility ? 2200 : 350));
     await refreshAll();
     isBusy = false;
     notifyListeners();
@@ -84,7 +91,8 @@ class NetPulseProvider extends ChangeNotifier {
       await _native.executeTargets(['dnd'], turnOn: true, allowSettingsFallback: false);
     }
     await _addLog('Cut All Radios executed: ${res.entries.map((e) => "${e.key}=${e.value}").join(", ")}');
-    await Future.delayed(const Duration(milliseconds: 1400));
+    final usedAccessibility = res.values.any((v) => v == 'queued_accessibility');
+    await Future.delayed(Duration(milliseconds: usedAccessibility ? 2800 : 350));
     await refreshAll();
     isBusy = false;
     notifyListeners();
