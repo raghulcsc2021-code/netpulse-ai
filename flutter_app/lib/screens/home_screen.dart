@@ -14,7 +14,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _tabIndex = 0;
   late Timer _clockTimer;
   late Timer _hwTimer;
@@ -29,10 +29,11 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _clockTimer = Timer.periodic(const Duration(seconds: 15), (_) {
       if (mounted) setState(() => _now = DateTime.now());
     });
-    _hwTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+    _hwTimer = Timer.periodic(const Duration(seconds: 4), (_) {
       if (mounted) {
         context.read<NetPulseProvider>().refreshHardwareStatus();
       }
@@ -40,7 +41,15 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      context.read<NetPulseProvider>().refreshHardwareStatus();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _clockTimer.cancel();
     _hwTimer.cancel();
     _aiPromptController.dispose();
@@ -85,7 +94,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (res.values.any((v) => v == 'needs_vpn_permission')) {
         await _showVpnGuardDialog(provider);
       } else if (res.values.any((v) => v == 'needs_accessibility')) {
-        await _handleCutAllRadios(provider);
+        await _showAccessibilityDialog(provider);
       } else {
         messenger.showSnackBar(
           SnackBar(
@@ -101,6 +110,45 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _showAccessibilityDialog(NetPulseProvider provider) async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF0E1628),
+        title: const Row(
+          children: [
+            Icon(Icons.auto_fix_high_rounded, color: Color(0xFF22D3EE)),
+            SizedBox(width: 10),
+            Expanded(child: Text('Enable 1-Tap Direct Shutoff')),
+          ],
+        ),
+        content: const Text(
+          'Android 10–17 blocks third-party apps from turning off Wi-Fi, Bluetooth & Mobile Data hardware silently unless NetPulse Accessibility is enabled.\n\n'
+          'Enable "NetPulse AI" in Accessibility Settings once, and NetPulse will read real hardware state and turn off only the active radios automatically.',
+          style: TextStyle(fontSize: 13, color: Colors.white70),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Later'),
+          ),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF06B6D4),
+              foregroundColor: const Color(0xFF04101B),
+            ),
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              provider.openAccessibilitySettings();
+            },
+            icon: const Icon(Icons.settings_accessibility_rounded, size: 18),
+            label: const Text('Enable Auto-Toggle'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _showVpnGuardDialog(NetPulseProvider provider) async {
     await showDialog<void>(
       context: context,
@@ -114,7 +162,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
         content: const Text(
-          'To virtually cut off Wi-Fi & Mobile Data in the background WITHOUT opening Quick Settings tiles, allow NetPulse AI Virtual Radio Guard once.',
+          'VPN Blackhole Mode blocks Wi-Fi & Mobile Data traffic in the background without opening Quick Settings tiles. Hardware switches remain physically ON.',
           style: TextStyle(fontSize: 13, color: Colors.white70),
         ),
         actions: [
@@ -154,47 +202,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final needsAccess = res.values.any((v) => v == 'needs_accessibility');
     if (needsAccess) {
-      await showDialog<void>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: const Color(0xFF0E1628),
-          title: const Row(
-            children: [
-              Icon(Icons.auto_fix_high_rounded, color: Color(0xFF22D3EE)),
-              SizedBox(width: 10),
-              Expanded(child: Text('Enable 1-Tap Direct Shutoff')),
-            ],
-          ),
-          content: const Text(
-            'Android 10–17 blocks third-party apps from turning off Wi-Fi and Mobile Data silently unless NetPulse Accessibility is enabled.\n\n'
-            'Enable "NetPulse AI" in Accessibility Settings once, and "Cut All Radios Now" will turn off Wi-Fi, Bluetooth, Mobile Data & Location automatically.',
-            style: TextStyle(fontSize: 13, color: Colors.white70),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Later'),
-            ),
-            FilledButton.icon(
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFF06B6D4),
-                foregroundColor: const Color(0xFF04101B),
-              ),
-              onPressed: () {
-                Navigator.of(ctx).pop();
-                provider.openAccessibilitySettings();
-              },
-              icon: const Icon(Icons.settings_accessibility_rounded, size: 18),
-              label: const Text('Enable Auto-Toggle'),
-            ),
-          ],
-        ),
-      );
+      await _showAccessibilityDialog(provider);
     } else {
       messenger.showSnackBar(
         SnackBar(
           content: Text(
-            provider.lastVerificationSummary ?? 'All radios turned off & verified!',
+            provider.lastVerificationSummary ?? 'All required radios turned off & verified!',
           ),
           backgroundColor: provider.lastVerificationPassed
               ? const Color(0xFF059669)
@@ -305,9 +318,50 @@ class _HomeScreenState extends State<HomeScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  'NetPulse AI',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                Row(
+                  children: [
+                    const Text(
+                      'NetPulse AI',
+                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: (provider.liveEventsConnected
+                                ? const Color(0xFF10B981)
+                                : const Color(0xFFF59E0B))
+                            .withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 6,
+                            height: 6,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: provider.liveEventsConnected
+                                  ? const Color(0xFF34D399)
+                                  : const Color(0xFFFBBF24),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            provider.liveEventsConnected ? 'LIVE' : 'SYNC',
+                            style: TextStyle(
+                              fontSize: 9,
+                              fontWeight: FontWeight.w800,
+                              color: provider.liveEventsConnected
+                                  ? const Color(0xFF34D399)
+                                  : const Color(0xFFFBBF24),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
                 Text(
                   'Android ${status.androidRelease} (SDK ${status.androidSdk}) • $formatted12h',
@@ -369,16 +423,16 @@ class _HomeScreenState extends State<HomeScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                'Battery ${status.batteryLevel}% • Efficiency ${insights?.efficiencyScore ?? 78}/100',
+                                'Battery ${status.batteryLevel}% • ${status.activeHardwareCount} HW ON • Score ${insights?.efficiencyScore ?? 78}/100',
                                 style: const TextStyle(
                                   fontWeight: FontWeight.w700,
-                                  fontSize: 15,
+                                  fontSize: 14,
                                 ),
                               ),
                               const SizedBox(height: 4),
                               Text(
                                 insights?.aiSummary ??
-                                    'Tap Sleep Shield to cut Wi-Fi, Bluetooth & Mobile Data.',
+                                    'Turns off only active radios by reading real hardware state.',
                                 style: const TextStyle(fontSize: 12, color: Colors.white70),
                               ),
                             ],
@@ -386,7 +440,72 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('HW Auto (Real State)', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                          selected: !provider.virtualOnly,
+                          selectedColor: const Color(0xFF06B6D4).withValues(alpha: 0.28),
+                          onSelected: (selected) {
+                            if (selected) provider.setVirtualOnly(false);
+                          },
+                        ),
+                        ChoiceChip(
+                          label: const Text('VPN Cut (No Tiles)', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                          selected: provider.virtualOnly,
+                          selectedColor: const Color(0xFF8B5CF6).withValues(alpha: 0.3),
+                          onSelected: (selected) {
+                            if (selected) provider.setVirtualOnly(true);
+                          },
+                        ),
+                      ],
+                    ),
+                    if (provider.automationStatusMessage != null) ...[
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF22D3EE)),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              provider.automationStatusMessage!,
+                              style: const TextStyle(fontSize: 12, color: Color(0xFF67E8F9)),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ] else if (provider.lastVerificationSummary != null) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                        decoration: BoxDecoration(
+                          color: (provider.lastVerificationPassed
+                                  ? const Color(0xFF10B981)
+                                  : const Color(0xFFF59E0B))
+                              .withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          provider.lastVerificationSummary!,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: provider.lastVerificationPassed
+                                ? const Color(0xFF6EE7B7)
+                                : const Color(0xFFFCD34D),
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 14),
                     Row(
                       children: [
                         Expanded(
@@ -402,10 +521,16 @@ class _HomeScreenState extends State<HomeScreen> {
                             onPressed: provider.isBusy
                                 ? null
                                 : () => _handleCutAllRadios(provider),
-                            icon: const Icon(Icons.power_settings_new_rounded, size: 19),
-                            label: const Text(
-                              'Cut All Radios Now',
-                              style: TextStyle(fontWeight: FontWeight.w700),
+                            icon: provider.isBusy
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                  )
+                                : const Icon(Icons.power_settings_new_rounded, size: 19),
+                            label: Text(
+                              provider.isBusy ? 'Automating...' : 'Cut All Radios Now',
+                              style: const TextStyle(fontWeight: FontWeight.w700),
                             ),
                           ),
                         ),
@@ -426,7 +551,34 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               const SizedBox(height: 16),
 
-              if (!status.accessibilityEnabled)
+              if (status.vpnGuardActive)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF8B5CF6).withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: const Color(0xFF8B5CF6).withValues(alpha: 0.45)),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.shield_rounded, color: Color(0xFFC4B5FD), size: 20),
+                      const SizedBox(width: 10),
+                      const Expanded(
+                        child: Text(
+                          'VPN Blackhole active: Wi-Fi & Data traffic blocked while hardware stays ON.',
+                          style: TextStyle(fontSize: 12, color: Colors.white70),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: provider.stopVpnGuard,
+                        child: const Text('Stop'),
+                      ),
+                    ],
+                  ),
+                ),
+
+              if (!provider.virtualOnly && !status.accessibilityEnabled)
                 Container(
                   margin: const EdgeInsets.only(bottom: 16),
                   padding: const EdgeInsets.all(14),
@@ -441,7 +593,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       const SizedBox(width: 10),
                       const Expanded(
                         child: Text(
-                          'Enable NetPulse Accessibility for 100% hands-free Wi-Fi, Bluetooth & Mobile Data shutoff on Android 10–17.',
+                          'Enable NetPulse Accessibility for automatic hardware-state shutoff of Wi-Fi, Bluetooth, Mobile Data, Location & NFC.',
                           style: TextStyle(fontSize: 12, color: Colors.white70),
                         ),
                       ),
@@ -454,7 +606,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
 
               const Text(
-                'Live Radio Controls',
+                'Live Hardware Radio Controls',
                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 10),
@@ -471,9 +623,11 @@ class _HomeScreenState extends State<HomeScreen> {
                 itemBuilder: (context, idx) {
                   final target = RadioTarget.values[idx];
                   final isOn = status.isTargetOn(target.id);
+                  final isVpnCut = status.isTargetVpnCut(target.id);
                   return _RadioControlCard(
                     target: target,
                     isOn: isOn,
+                    isVpnCut: isVpnCut,
                     onTap: () => provider.toggleRadioNow(target.id, turnOn: !isOn),
                   );
                 },
@@ -1049,11 +1203,11 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,
                   title: const Text(
-                    'Virtual Silent Mode (No Tiles)',
+                    'VPN Blackhole Mode (No Tiles)',
                     style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
                   ),
                   subtitle: const Text(
-                    'Never open Quick Settings tiles — cut radios virtually in background',
+                    'Optional: skip Accessibility tiles and block Wi-Fi/Data traffic only (hardware stays ON)',
                     style: TextStyle(fontSize: 11, color: Colors.white60),
                   ),
                   value: provider.virtualOnly,
@@ -1064,11 +1218,11 @@ class _HomeScreenState extends State<HomeScreen> {
               _PermissionTile(
                 title: 'Virtual Radio Guard (VPN Blackhole)',
                 subtitle: status.vpnGuardActive
-                    ? 'ACTIVE — Wi-Fi & Mobile Data traffic virtually blocked'
-                    : 'Cuts Wi-Fi & Mobile Data virtually in background with zero tiles',
+                    ? 'ACTIVE — Wi-Fi & Mobile Data traffic blocked (hardware still ON)'
+                    : 'Optional fallback to block traffic without opening Quick Settings tiles',
                 granted: status.vpnPermissionGranted,
-                onTap: provider.prepareVpnGuard,
-                actionLabel: 'Authorize',
+                onTap: status.vpnGuardActive ? provider.stopVpnGuard : provider.prepareVpnGuard,
+                actionLabel: status.vpnGuardActive ? 'Stop' : 'Authorize',
               ),
               _PermissionTile(
                 title: 'Exact 12h AM/PM Alarms',
@@ -1184,15 +1338,28 @@ class _RadioControlCard extends StatelessWidget {
   const _RadioControlCard({
     required this.target,
     required this.isOn,
+    this.isVpnCut = false,
     required this.onTap,
   });
 
   final RadioTarget target;
   final bool isOn;
+  final bool isVpnCut;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
+    final badgeColor = isVpnCut
+        ? const Color(0xFF8B5CF6)
+        : (isOn ? target.accent : Colors.white10);
+    final badgeLabel = isVpnCut ? 'VPN CUT' : (isOn ? 'ON' : 'OFF');
+    final cardBorderColor = isVpnCut
+        ? const Color(0xFF8B5CF6).withValues(alpha: 0.7)
+        : (isOn ? target.accent.withValues(alpha: 0.7) : Colors.white10);
+    final cardBgColor = isVpnCut
+        ? const Color(0xFF8B5CF6).withValues(alpha: 0.14)
+        : (isOn ? target.accent.withValues(alpha: 0.16) : const Color(0xFF0E1628));
+
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(20),
@@ -1200,11 +1367,9 @@ class _RadioControlCard extends StatelessWidget {
         duration: const Duration(milliseconds: 200),
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          color: isOn ? target.accent.withValues(alpha: 0.16) : const Color(0xFF0E1628),
+          color: cardBgColor,
           borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: isOn ? target.accent.withValues(alpha: 0.7) : Colors.white10,
-          ),
+          border: Border.all(color: cardBorderColor),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1224,15 +1389,17 @@ class _RadioControlCard extends StatelessWidget {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
-                    color: isOn ? target.accent : Colors.white10,
+                    color: badgeColor,
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(
-                    isOn ? 'ON' : 'OFF',
+                    badgeLabel,
                     style: TextStyle(
                       fontSize: 10,
                       fontWeight: FontWeight.w800,
-                      color: isOn ? const Color(0xFF04101B) : Colors.white54,
+                      color: isVpnCut
+                          ? Colors.white
+                          : (isOn ? const Color(0xFF04101B) : Colors.white54),
                     ),
                   ),
                 ),
@@ -1248,8 +1415,12 @@ class _RadioControlCard extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                 ),
                 Text(
-                  '~${target.mahPerHour.toStringAsFixed(0)} mAh/hr',
+                  isVpnCut
+                      ? 'HW ON • Traffic blocked'
+                      : '~${target.mahPerHour.toStringAsFixed(0)} mAh/hr',
                   style: const TextStyle(fontSize: 11, color: Colors.white54),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ],
             ),

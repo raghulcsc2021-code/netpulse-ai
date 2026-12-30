@@ -4,10 +4,15 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
+import java.util.concurrent.atomic.AtomicBoolean
 
 class RadioExecutionService : Service() {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -16,7 +21,7 @@ class RadioExecutionService : Service() {
         val notif = NotificationCompat.Builder(this, RadioController.CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle("NetPulse AI")
-            .setContentText("Executing scheduled radio shutoff...")
+            .setContentText("Checking hardware state & executing radio automation...")
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
 
@@ -28,11 +33,43 @@ class RadioExecutionService : Service() {
 
         val targets = intent?.getStringArrayListExtra("targets") ?: arrayListOf("wifi", "bluetooth")
         val turnOn = intent?.getBooleanExtra("turn_on", false) ?: false
+        val virtualOnly = if (intent?.hasExtra("virtual_only") == true) {
+            intent.getBooleanExtra("virtual_only", false)
+        } else {
+            RadioController.getVirtualOnlyPref(this)
+        }
 
-        RadioController.executeTargets(this, targets, turnOn, fromBackground = true)
+        val finished = AtomicBoolean(false)
+        val finishService = {
+            if (finished.compareAndSet(false, true)) {
+                mainHandler.post {
+                    try {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf(startId)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
 
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        // Safety timeout so foreground service always cleans up even if UI tree stalls.
+        mainHandler.postDelayed({ finishService() }, 15000L)
+
+        RadioController.executeTargets(
+            context = this,
+            targets = targets,
+            turnOn = turnOn,
+            fromBackground = true,
+            allowSettingsFallback = false,
+            virtualOnly = virtualOnly,
+            onAccessibilityFinished = { finishService() }
+        )
+
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
+        super.onDestroy()
     }
 }

@@ -168,13 +168,19 @@ Return strict JSON only: {"click_index": <int or -1 if nothing to click>, "reaso
         if (out.size >= 45) return
         val text = node.text?.toString()?.trim() ?: ""
         val desc = node.contentDescription?.toString()?.trim() ?: ""
-        if ((node.isClickable || node.isCheckable) && (text.isNotEmpty() || desc.isNotEmpty())) {
+        val state = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            node.stateDescription?.toString()?.trim() ?: ""
+        } else {
+            ""
+        }
+        val combinedDesc = listOf(desc, state).filter { it.isNotEmpty() }.joinToString(" | ")
+        if ((node.isClickable || node.isCheckable) && (text.isNotEmpty() || combinedDesc.isNotEmpty())) {
             out.add(
                 NodeEntry(
                     index = out.size,
                     node = node,
                     text = text,
-                    desc = desc,
+                    desc = combinedDesc,
                     checked = node.isChecked,
                     checkable = node.isCheckable
                 )

@@ -74,3 +74,16 @@ def test_insights_and_schedule_crud():
 
     deleted = client.delete("/api/schedules/test-dev-1/sched-1")
     assert deleted.status_code == 200
+
+
+def test_parse_cut_off_all_radios_immediate():
+    r = client.post(
+        "/api/ai/parse-schedule",
+        json={"prompt": "cut off all radios"},
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert data["execute_now"] is True
+    assert data["action"] == "turn_off"
+    assert set(["wifi", "bluetooth", "mobile_data", "location", "nfc"]).issubset(set(data["targets"]))
+

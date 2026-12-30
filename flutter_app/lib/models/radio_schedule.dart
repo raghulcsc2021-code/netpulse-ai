@@ -135,6 +135,7 @@ class DeviceRadioStatus {
     this.nfc = false,
     this.airplaneMode = false,
     this.hotspot = false,
+    this.hotspotReadable = false,
     this.batteryLevel = 80,
     this.androidSdk = 35,
     this.androidRelease = '15',
@@ -156,6 +157,7 @@ class DeviceRadioStatus {
   final bool nfc;
   final bool airplaneMode;
   final bool hotspot;
+  final bool hotspotReadable;
   final int batteryLevel;
   final int androidSdk;
   final String androidRelease;
@@ -168,14 +170,15 @@ class DeviceRadioStatus {
   final bool vpnGuardActive;
   final bool vpnPermissionGranted;
 
+  /// Always returns the real Android hardware state (never masked by VPN Guard).
   bool isTargetOn(String id) {
     switch (id) {
       case 'wifi':
-        return wifi && !vpnGuardActive;
+        return wifi;
       case 'bluetooth':
         return bluetooth;
       case 'mobile_data':
-        return mobileData && !vpnGuardActive;
+        return mobileData;
       case 'dnd':
         return dnd;
       case 'location':
@@ -191,6 +194,25 @@ class DeviceRadioStatus {
     }
   }
 
+  /// True when optional VPN Guard is blocking traffic for a radio that is still physically ON.
+  bool isTargetVpnCut(String id) {
+    if (!vpnGuardActive) return false;
+    if (id == 'wifi') return wifi;
+    if (id == 'mobile_data') return mobileData;
+    return false;
+  }
+
+  int get activeHardwareCount {
+    var count = 0;
+    if (wifi) count++;
+    if (bluetooth) count++;
+    if (mobileData) count++;
+    if (location) count++;
+    if (nfc) count++;
+    if (hotspot) count++;
+    return count;
+  }
+
   factory DeviceRadioStatus.fromMap(Map<dynamic, dynamic> map) {
     return DeviceRadioStatus(
       wifi: map['wifi'] == true,
@@ -201,6 +223,7 @@ class DeviceRadioStatus {
       nfc: map['nfc'] == true,
       airplaneMode: map['airplane_mode'] == true,
       hotspot: map['hotspot'] == true,
+      hotspotReadable: map['hotspot_readable'] == true,
       batteryLevel: (map['battery_level'] as num?)?.toInt() ?? 80,
       androidSdk: (map['android_sdk'] as num?)?.toInt() ?? 35,
       androidRelease: map['android_release']?.toString() ?? '15',

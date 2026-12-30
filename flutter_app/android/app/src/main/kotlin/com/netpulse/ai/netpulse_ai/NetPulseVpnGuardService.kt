@@ -12,6 +12,9 @@ class NetPulseVpnGuardService : VpnService() {
 
         @Volatile
         var isActive: Boolean = false
+
+        @Volatile
+        var onStateChanged: (() -> Unit)? = null
     }
 
     private var vpnInterface: ParcelFileDescriptor? = null
@@ -34,6 +37,7 @@ class NetPulseVpnGuardService : VpnService() {
             } catch (_: Exception) {
                 isActive = false
             }
+            onStateChanged?.invoke()
         }
         return START_STICKY
     }
@@ -44,7 +48,11 @@ class NetPulseVpnGuardService : VpnService() {
         } catch (_: Exception) {
         }
         vpnInterface = null
+        val changed = isActive
         isActive = false
+        if (changed) {
+            onStateChanged?.invoke()
+        }
         stopSelf()
     }
 

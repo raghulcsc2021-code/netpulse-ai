@@ -1,6 +1,7 @@
 package com.netpulse.ai.netpulse_ai
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.net.VpnService
@@ -9,13 +10,24 @@ import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "com.netpulse.ai/radio"
+    private val EVENT_CHANNEL = "com.netpulse.ai/radio_events"
+    private val VPN_REQUEST_CODE = 1003
+
+    private var stateMonitor: RadioStateMonitor? = null
+    private var pendingVpnResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        val monitor = RadioStateMonitor(applicationContext)
+        stateMonitor = monitor
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, EVENT_CHANNEL)
+            .setStreamHandler(monitor)
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
@@ -26,7 +38,8 @@ class MainActivity : FlutterActivity() {
                     val targets = call.argument<List<String>>("targets") ?: emptyList()
                     val turnOn = call.argument<Boolean>("turnOn") ?: false
                     val allowSettingsFallback = call.argument<Boolean>("allowSettingsFallback") ?: true
-                    val virtualOnly = call.argument<Boolean>("virtualOnly") ?: true
+                    val virtualOnly = call.argument<Boolean>("virtualOnly")
+                        ?: RadioController.getVirtualOnlyPref(this)
                     val res = RadioController.executeTargets(
                         this,
                         targets,
@@ -35,7 +48,19 @@ class MainActivity : FlutterActivity() {
                         allowSettingsFallback = allowSettingsFallback,
                         virtualOnly = virtualOnly
                     )
+                    stateMonitor?.emitStatusNow()
                     result.success(res)
+                }
+                "setVirtualOnlyPref" -> {
+                    val virtualOnly = call.argument<Boolean>("virtualOnly") ?: false
+                    RadioController.setVirtualOnlyPref(this, virtualOnly)
+                    stateMonitor?.emitStatusNow()
+                    result.success(true)
+                }
+                "stopVpnGuard" -> {
+                    RadioController.stopVpnGuard(this)
+                    stateMonitor?.emitStatusNow()
+                    result.success(true)
                 }
                 "scheduleExact12hAlarm" -> {
                     val id = call.argument<String>("id") ?: "default"
@@ -45,9 +70,11 @@ class MainActivity : FlutterActivity() {
                     val targets = call.argument<List<String>>("targets") ?: listOf("wifi", "bluetooth")
                     val turnOn = call.argument<Boolean>("turnOn") ?: false
                     val repeatDaily = call.argument<Boolean>("repeatDaily") ?: true
+                    val virtualOnly = call.argument<Boolean>("virtualOnly")
+                        ?: RadioController.getVirtualOnlyPref(this)
 
                     val triggerAt = RadioController.scheduleExact12hAlarm(
-                        this, id, hour12, minute, period, targets, turnOn, repeatDaily
+                        this, id, hour12, minute, period, targets, turnOn, repeatDaily, virtualOnly
                     )
                     result.success(triggerAt)
                 }
@@ -116,8 +143,10 @@ class MainActivity : FlutterActivity() {
                 "prepareVpnGuard" -> {
                     val intent = VpnService.prepare(this)
                     if (intent != null) {
-                        startActivityForResult(intent, 1003)
-                        result.success(false)
+                        pendingVpnResult?.success(false)
+                        pendingVpnResult = result
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(intent, VPN_REQUEST_CODE)
                     } else {
                         result.success(true)
                     }
@@ -125,5 +154,30 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == VPN_REQUEST_CODE) {
+            val granted = resultCode == Activity.RESULT_OK
+            pendingVpnResult?.success(granted)
+            pendingVpnResult = null
+            stateMonitor?.emitStatusNow()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        stateMonitor?.emitStatusNow()
+    }
+
+    override fun onDestroy() {
+        pendingVpnResult?.success(false)
+        pendingVpnResult = null
+        stateMonitor?.stopMonitoring()
+        stateMonitor = null
+        super.onDestroy()
     }
 }

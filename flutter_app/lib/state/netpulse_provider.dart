@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -21,6 +22,8 @@ class NetPulseProvider extends ChangeNotifier {
   AiInsightsData? insights;
   bool backendOnline = false;
   bool isBusy = false;
+  bool liveEventsConnected = false;
+  String? automationStatusMessage;
   String deviceId = 'android-device-1';
   String backendUrl = 'http://10.0.2.2:8080';
   String geminiApiKey = '';
@@ -29,7 +32,10 @@ class NetPulseProvider extends ChangeNotifier {
   String? lastVerificationSummary;
   bool lastVerificationPassed = true;
   bool initialized = false;
-  bool virtualOnly = true;
+  bool virtualOnly = false;
+
+  StreamSubscription<Map<String, dynamic>>? _eventsSub;
+  Completer<Map<String, String>>? _pendingAutomationCompleter;
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
@@ -38,7 +44,19 @@ class NetPulseProvider extends ChangeNotifier {
     geminiApiKey = prefs.getString('gemini_api_key') ?? '';
     geminiAgentEnabled = prefs.getBool('gemini_agent_enabled') ?? true;
     geminiModel = prefs.getString('gemini_model') ?? 'gemini-2.5-flash';
-    virtualOnly = prefs.getBool('virtual_only') ?? true;
+
+    // Default to real Hardware-State Android Automation (virtualOnly = false).
+    // Migrate users upgrading from v1.1.0 where virtualOnly was forced to true.
+    final migratedV12 = prefs.getBool('hw_auto_default_v12') ?? false;
+    if (!migratedV12) {
+      virtualOnly = false;
+      await prefs.setBool('virtual_only', false);
+      await prefs.setBool('hw_auto_default_v12', true);
+    } else {
+      virtualOnly = prefs.getBool('virtual_only') ?? false;
+    }
+    await _native.setVirtualOnlyPref(virtualOnly);
+
     _ai.geminiApiKey = geminiApiKey;
     _ai.geminiModel = geminiModel;
     await _native.setGeminiConfig(
@@ -58,6 +76,7 @@ class NetPulseProvider extends ChangeNotifier {
     }
 
     activityLogs = prefs.getStringList('activity_logs') ?? [];
+    _subscribeRealtimeEvents();
     initialized = true;
     await refreshAll();
 
@@ -66,6 +85,57 @@ class NetPulseProvider extends ChangeNotifier {
       await _native.requestRuntimePermissions();
       await refreshHardwareStatus();
     }
+  }
+
+  void _subscribeRealtimeEvents() {
+    _eventsSub?.cancel();
+    try {
+      _eventsSub = _native.radioEvents.listen(
+        (event) {
+          final type = event['type']?.toString();
+          if (type == 'status' || type == 'automation') {
+            liveEventsConnected = true;
+            final rawStatus = event['status'];
+            if (rawStatus is Map) {
+              status = DeviceRadioStatus.fromMap(rawStatus);
+            }
+          }
+          if (type == 'automation') {
+            final phase = event['phase']?.toString() ?? '';
+            final msg = event['message']?.toString();
+            if (msg != null && msg.isNotEmpty) {
+              automationStatusMessage = phase == 'completed' ? null : msg;
+            }
+            if (phase == 'completed' && _pendingAutomationCompleter != null && !_pendingAutomationCompleter!.isCompleted) {
+              final rawRes = event['results'];
+              final parsed = <String, String>{};
+              if (rawRes is Map) {
+                rawRes.forEach((k, v) {
+                  parsed[k.toString()] = v.toString();
+                });
+              }
+              _pendingAutomationCompleter!.complete(parsed);
+            }
+          }
+          notifyListeners();
+        },
+        onError: (_) {
+          liveEventsConnected = false;
+          notifyListeners();
+        },
+      );
+    } catch (_) {
+      liveEventsConnected = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _eventsSub?.cancel();
+    if (_pendingAutomationCompleter != null && !_pendingAutomationCompleter!.isCompleted) {
+      _pendingAutomationCompleter!.complete(const {});
+    }
+    super.dispose();
   }
 
   Future<void> refreshHardwareStatus() async {
@@ -77,7 +147,18 @@ class NetPulseProvider extends ChangeNotifier {
     virtualOnly = value;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('virtual_only', value);
+    await prefs.setBool('hw_auto_default_v12', true);
+    await _native.setVirtualOnlyPref(value);
+    if (!value && status.vpnGuardActive) {
+      await _native.stopVpnGuard();
+      await refreshHardwareStatus();
+    }
     notifyListeners();
+  }
+
+  Future<void> stopVpnGuard() async {
+    await _native.stopVpnGuard();
+    await refreshHardwareStatus();
   }
 
   Future<bool> prepareVpnGuard() async {
@@ -136,65 +217,94 @@ class NetPulseProvider extends ChangeNotifier {
     return result;
   }
 
+  Future<Map<String, String>> _awaitAutomationIfNeeded(Map<String, String> res) async {
+    final usedAccessibility = res.values.any((v) => v == 'queued_accessibility');
+    if (!usedAccessibility) return res;
+
+    if (liveEventsConnected) {
+      final completer = Completer<Map<String, String>>();
+      _pendingAutomationCompleter = completer;
+      try {
+        final autoRes = await completer.future.timeout(const Duration(seconds: 9));
+        return {...res, ...autoRes};
+      } catch (_) {
+        // Timed out waiting for completion event — fall through to real hardware verification
+        return res;
+      } finally {
+        if (identical(_pendingAutomationCompleter, completer)) {
+          _pendingAutomationCompleter = null;
+        }
+      }
+    }
+
+    // Fallback wait when running without native EventChannel (e.g., unit tests)
+    await Future.delayed(const Duration(milliseconds: 1100));
+    return res;
+  }
+
   Future<Map<String, String>> executeTargetsNow(
     List<String> targets, {
     bool turnOn = false,
   }) async {
     isBusy = true;
+    automationStatusMessage = 'Checking hardware state...';
     notifyListeners();
-    final res = await _native.executeTargets(
+
+    final initialRes = await _native.executeTargets(
       targets,
       turnOn: turnOn,
       allowSettingsFallback: false,
       virtualOnly: virtualOnly,
     );
-    final usedAccessibility = res.values.any((v) => v == 'queued_accessibility');
-    if (usedAccessibility) {
-      await Future.delayed(const Duration(milliseconds: 1100));
-    }
-    await _verifyAndRetry(targets, expectedOn: turnOn, initialResult: res);
+    final mergedRes = await _awaitAutomationIfNeeded(initialRes);
+    await _verifyAndRetry(targets, expectedOn: turnOn, initialResult: mergedRes);
     await _addLog(
       'AI executed (${turnOn ? "ON" : "OFF"}): ${targets.join(", ")} -> ${lastVerificationSummary ?? "done"}',
     );
     await refreshAll();
+    automationStatusMessage = null;
     isBusy = false;
     notifyListeners();
-    return res;
+    return mergedRes;
   }
 
   Future<Map<String, String>> toggleRadioNow(String targetId, {required bool turnOn}) async {
     isBusy = true;
+    automationStatusMessage =
+        '${turnOn ? "Enabling" : "Turning off"} ${targetId.replaceAll("_", " ").toUpperCase()}...';
     notifyListeners();
-    final res = await _native.executeTargets(
+
+    final initialRes = await _native.executeTargets(
       [targetId],
       turnOn: turnOn,
+      allowSettingsFallback: true,
       virtualOnly: virtualOnly,
     );
+    final mergedRes = await _awaitAutomationIfNeeded(initialRes);
+    await _verifyAndRetry([targetId], expectedOn: turnOn, initialResult: mergedRes);
     await _addLog(
-      '${turnOn ? "Enabled" : "Turned off"} ${targetId.replaceAll("_", " ").toUpperCase()} (${res[targetId] ?? "done"})',
+      '${turnOn ? "Enabled" : "Turned off"} ${targetId.replaceAll("_", " ").toUpperCase()} (${mergedRes[targetId] ?? "done"})',
     );
-    final usedAccessibility = res.values.any((v) => v == 'queued_accessibility');
-    if (usedAccessibility) {
-      await Future.delayed(const Duration(milliseconds: 900));
-    }
-    await _verifyAndRetry([targetId], expectedOn: turnOn, initialResult: res);
     await refreshAll();
+    automationStatusMessage = null;
     isBusy = false;
     notifyListeners();
-    return res;
+    return mergedRes;
   }
 
   Future<Map<String, String>> killAllRadiosNow() async {
     isBusy = true;
+    automationStatusMessage = 'Checking live hardware states...';
     notifyListeners();
+
     final targets = ['wifi', 'bluetooth', 'mobile_data', 'location', 'nfc'];
-    final res = await _native.executeTargets(
+    final initialRes = await _native.executeTargets(
       targets,
       turnOn: false,
       allowSettingsFallback: false,
       virtualOnly: virtualOnly,
     );
-    if (status.dndPolicyGranted) {
+    if (status.dndPolicyGranted && !status.dnd) {
       await _native.executeTargets(
         ['dnd'],
         turnOn: true,
@@ -202,16 +312,14 @@ class NetPulseProvider extends ChangeNotifier {
         virtualOnly: virtualOnly,
       );
     }
-    final usedAccessibility = res.values.any((v) => v == 'queued_accessibility');
-    if (usedAccessibility) {
-      await Future.delayed(const Duration(milliseconds: 1100));
-    }
-    await _verifyAndRetry(targets, expectedOn: false, initialResult: res);
+    final mergedRes = await _awaitAutomationIfNeeded(initialRes);
+    await _verifyAndRetry(targets, expectedOn: false, initialResult: mergedRes);
     await _addLog('Cut All Radios -> ${lastVerificationSummary ?? "executed"}');
     await refreshAll();
+    automationStatusMessage = null;
     isBusy = false;
     notifyListeners();
-    return res;
+    return mergedRes;
   }
 
   Future<void> _verifyAndRetry(
@@ -224,19 +332,22 @@ class NetPulseProvider extends ChangeNotifier {
         .map((e) => e.toString())
         .where((m) =>
             initialResult[m] != 'needs_accessibility' &&
-            initialResult[m] != 'needs_vpn_permission')
+            initialResult[m] != 'needs_vpn_permission' &&
+            initialResult[m] != 'os_restricted' &&
+            initialResult[m] != 'os_restricted_android13_plus')
         .toList();
 
     if (mismatches.isNotEmpty && !virtualOnly) {
+      automationStatusMessage =
+          'Retrying ${mismatches.map((t) => t.replaceAll("_", " ").toUpperCase()).join(", ")}...';
+      notifyListeners();
       final retryRes = await _native.executeTargets(
         mismatches,
         turnOn: expectedOn,
         allowSettingsFallback: false,
         virtualOnly: virtualOnly,
       );
-      if (retryRes.values.any((v) => v == 'queued_accessibility')) {
-        await Future.delayed(const Duration(milliseconds: 950));
-      }
+      await _awaitAutomationIfNeeded(retryRes);
       verify = await _native.verifyTargetsState(targets, expectedOn: expectedOn);
       mismatches = (verify['mismatches'] as List<dynamic>? ?? [])
           .map((e) => e.toString())
@@ -244,14 +355,39 @@ class NetPulseProvider extends ChangeNotifier {
     }
 
     final vpnActive = verify['vpn_guard_active'] == true;
-    lastVerificationPassed = mismatches.isEmpty;
+    final vpnCut = (verify['vpn_cut_targets'] as List<dynamic>? ?? [])
+        .map((e) => e.toString())
+        .toList();
+    final alreadyOk = targets
+        .where((t) => initialResult[t] == (expectedOn ? 'already_on' : 'already_off'))
+        .toList();
+    final changedOk = targets
+        .where((t) => !mismatches.contains(t) && !alreadyOk.contains(t))
+        .toList();
+
+    String fmt(List<String> list) =>
+        list.map((t) => t.replaceAll('_', ' ').toUpperCase()).join(', ');
+
     if (mismatches.isEmpty) {
-      lastVerificationSummary = vpnActive && !expectedOn
-          ? 'Verified OFF (Virtual VPN Cut + Hardware): ${targets.map((t) => t.replaceAll("_", " ").toUpperCase()).join(", ")}'
-          : 'Verified ${expectedOn ? "ON" : "OFF"}: ${targets.map((t) => t.replaceAll("_", " ").toUpperCase()).join(", ")}';
-    } else {
+      lastVerificationPassed = true;
+      if (changedOk.isEmpty && alreadyOk.isNotEmpty) {
+        lastVerificationSummary =
+            'Already ${expectedOn ? "ON" : "OFF"}: ${fmt(alreadyOk)}';
+      } else if (alreadyOk.isNotEmpty && changedOk.isNotEmpty) {
+        lastVerificationSummary =
+            'Verified ${expectedOn ? "ON" : "OFF"}: ${fmt(changedOk)} (${fmt(alreadyOk)} already ${expectedOn ? "on" : "off"})';
+      } else {
+        lastVerificationSummary =
+            'Verified ${expectedOn ? "ON" : "OFF"}: ${fmt(targets)}';
+      }
+    } else if (vpnActive && !expectedOn && vpnCut.isNotEmpty && vpnCut.length == mismatches.length) {
+      lastVerificationPassed = true;
       lastVerificationSummary =
-          'Still ${expectedOn ? "OFF" : "ON"}: ${mismatches.map((t) => t.replaceAll("_", " ").toUpperCase()).join(", ")}';
+          'VPN Cut active (HW still ON): ${fmt(vpnCut)}';
+    } else {
+      lastVerificationPassed = false;
+      lastVerificationSummary =
+          'Still ${expectedOn ? "OFF" : "ON"}: ${fmt(mismatches)}';
     }
   }
 
@@ -265,7 +401,7 @@ class NetPulseProvider extends ChangeNotifier {
       schedules.insert(0, schedule);
     }
     if (schedule.enabled) {
-      await _native.scheduleExact12hAlarm(schedule);
+      await _native.scheduleExact12hAlarm(schedule, virtualOnly: virtualOnly);
     } else {
       await _native.cancelAlarm(schedule.id);
     }

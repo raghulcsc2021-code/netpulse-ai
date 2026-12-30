@@ -110,6 +110,7 @@ class ParseScheduleResponse(BaseModel):
     confidence: float
     explanation: str
     source: str
+    execute_now: bool = False
 
 
 class InsightsRequest(BaseModel):
@@ -166,7 +167,11 @@ def deterministic_parse(
         if any(kw in text for kw in kws):
             targets.append(target)
 
-    if any(k in text for k in ["all radios", "everything", "all connections", "sleep mode", "bedtime", "night mode"]):
+    if any(k in text for k in ["all radios", "everything", "all connections", "cut off all", "turn off all", "shut off all", "kill all"]):
+        for t in ["wifi", "bluetooth", "mobile_data", "location", "nfc"]:
+            if t not in targets:
+                targets.append(t)
+    elif any(k in text for k in ["sleep mode", "bedtime", "night mode"]):
         for t in ["wifi", "bluetooth", "mobile_data", "dnd"]:
             if t not in targets:
                 targets.append(t)
@@ -185,7 +190,7 @@ def deterministic_parse(
     # 2. Detect action
     action: Literal["turn_off", "turn_on"] = "turn_off"
     if any(w in text for w in ["turn on", "enable", "switch on", "activate", "resume"]) and not any(
-        w in text for w in ["turn off", "disable", "cut", "stop", "kill"]
+        w in text for w in ["turn off", "disable", "cut", "stop", "kill", "shut off", "switch off"]
     ):
         action = "turn_on"
 
@@ -238,6 +243,10 @@ def deterministic_parse(
             hour_12, minute, period = _to_12h(base_dt.hour, base_dt.minute)
 
     repeat_daily = any(w in text for w in ["every", "daily", "each night", "each day", "nightly", "routine"])
+    has_explicit_schedule = time_found or any(
+        w in text for w in ["every", "daily", "schedule", "timer", "tonight", "morning", "midnight", "noon", "night"]
+    )
+    execute_now = any(w in text for w in ["right now", "immediately"]) or bool(re.search(r"\bnow\b", text)) or not has_explicit_schedule
 
     label = "AI Sleep Guard" if ("sleep" in text or "bed" in text or "night" in text) else (
         "AI Focus Shield" if "focus" in text else f"AI {'Enable' if action == 'turn_on' else 'Shutoff'}"
@@ -246,8 +255,12 @@ def deterministic_parse(
     pretty_targets = ", ".join(t.replace("_", " ").title() for t in targets)
     time_str = f"{hour_12:02d}:{minute:02d} {period}"
     explanation = (
-        f"Scheduled to {action.replace('_', ' ')} {pretty_targets} at {time_str}"
-        + (" (repeats daily)." if repeat_daily else " (one-time timer).")
+        f"Immediate hardware-state execution to {action.replace('_', ' ')} {pretty_targets}."
+        if execute_now
+        else (
+            f"Scheduled to {action.replace('_', ' ')} {pretty_targets} at {time_str}"
+            + (" (repeats daily)." if repeat_daily else " (one-time timer).")
+        )
     )
 
     return ParseScheduleResponse(
@@ -258,9 +271,10 @@ def deterministic_parse(
         targets=targets,
         action=action,
         repeat_daily=repeat_daily,
-        confidence=0.94 if time_found else 0.82,
+        confidence=0.94 if (time_found or execute_now) else 0.82,
         explanation=explanation,
         source="netpulse-nlp-engine",
+        execute_now=execute_now,
     )
 
 

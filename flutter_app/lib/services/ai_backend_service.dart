@@ -198,6 +198,7 @@ class AiBackendService {
           explanation: data['explanation']?.toString() ?? 'Parsed via NetPulse Cloud AI.',
           confidence: (data['confidence'] as num?)?.toDouble() ?? 0.94,
           source: data['source']?.toString() ?? 'cloud-ai',
+          executeNow: data['execute_now'] == true,
         );
       }
     } catch (_) {
@@ -302,7 +303,13 @@ class AiBackendService {
       }
     });
 
-    if (text.contains('all radios') || text.contains('everything') || text.contains('all connections')) {
+    if (text.contains('all radios') ||
+        text.contains('everything') ||
+        text.contains('all connections') ||
+        text.contains('cut off all') ||
+        text.contains('turn off all') ||
+        text.contains('shut off all') ||
+        text.contains('kill all')) {
       for (final t in ['wifi', 'bluetooth', 'mobile_data', 'location', 'nfc']) {
         if (!targets.contains(t)) targets.add(t);
       }
@@ -315,8 +322,14 @@ class AiBackendService {
       targets.addAll(['wifi', 'bluetooth', 'mobile_data']);
     }
 
-    final turnOn = (text.contains('turn on') || text.contains('enable')) &&
-        !(text.contains('turn off') || text.contains('disable') || text.contains('cut'));
+    final turnOn = (text.contains('turn on') || text.contains('enable') || text.contains('switch on')) &&
+        !(text.contains('turn off') ||
+            text.contains('switch off') ||
+            text.contains('shut off') ||
+            text.contains('shut down') ||
+            text.contains('disable') ||
+            text.contains('kill') ||
+            text.contains('cut'));
 
     int hour12 = 11;
     int minute = 0;

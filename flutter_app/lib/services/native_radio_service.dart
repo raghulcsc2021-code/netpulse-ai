@@ -3,6 +3,16 @@ import '../models/radio_schedule.dart';
 
 class NativeRadioService {
   static const MethodChannel _channel = MethodChannel('com.netpulse.ai/radio');
+  static const EventChannel _eventChannel = EventChannel('com.netpulse.ai/radio_events');
+
+  Stream<Map<String, dynamic>> get radioEvents {
+    return _eventChannel.receiveBroadcastStream().map((event) {
+      if (event is Map) {
+        return event.map((k, v) => MapEntry(k.toString(), v));
+      }
+      return <String, dynamic>{};
+    });
+  }
 
   Future<DeviceRadioStatus> getDeviceStatus() async {
     try {
@@ -20,7 +30,7 @@ class NativeRadioService {
     List<String> targets, {
     bool turnOn = false,
     bool allowSettingsFallback = true,
-    bool virtualOnly = true,
+    bool virtualOnly = false,
   }) async {
     try {
       final res = await _channel.invokeMapMethod<dynamic, dynamic>('executeTargets', {
@@ -36,7 +46,22 @@ class NativeRadioService {
     return {for (final t in targets) t: 'simulated'};
   }
 
-  Future<void> scheduleExact12hAlarm(RadioSchedule schedule) async {
+  Future<void> setVirtualOnlyPref(bool virtualOnly) async {
+    try {
+      await _channel.invokeMethod('setVirtualOnlyPref', {'virtualOnly': virtualOnly});
+    } catch (_) {}
+  }
+
+  Future<void> stopVpnGuard() async {
+    try {
+      await _channel.invokeMethod('stopVpnGuard');
+    } catch (_) {}
+  }
+
+  Future<void> scheduleExact12hAlarm(
+    RadioSchedule schedule, {
+    bool virtualOnly = false,
+  }) async {
     try {
       await _channel.invokeMethod('scheduleExact12hAlarm', {
         'id': schedule.id,
@@ -46,6 +71,7 @@ class NativeRadioService {
         'targets': schedule.targets,
         'turnOn': schedule.turnOn,
         'repeatDaily': schedule.repeatDaily,
+        'virtualOnly': virtualOnly,
       });
     } catch (_) {}
   }

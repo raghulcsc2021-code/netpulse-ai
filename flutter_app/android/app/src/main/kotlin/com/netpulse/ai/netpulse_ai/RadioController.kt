@@ -21,6 +21,7 @@ import android.nfc.NfcAdapter
 import android.os.BatteryManager
 import android.os.Build
 import android.provider.Settings
+import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -29,40 +30,33 @@ import java.util.Calendar
 object RadioController {
     const val CHANNEL_ID = "netpulse_radio_execution"
     const val PREFS_NAME = "netpulse_native_prefs"
+    const val KEY_VIRTUAL_ONLY = "virtual_only"
+
+    fun setVirtualOnlyPref(context: Context, virtualOnly: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_VIRTUAL_ONLY, virtualOnly)
+            .apply()
+    }
+
+    fun getVirtualOnlyPref(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_VIRTUAL_ONLY, false)
+    }
 
     fun getDeviceStatus(context: Context): Map<String, Any> {
-        val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-        val wifiOn = wifiManager?.isWifiEnabled ?: false
-
-        val btManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-        val btAdapter: BluetoothAdapter? = btManager?.adapter
-        val btOn = try {
-            btAdapter?.isEnabled ?: false
-        } catch (_: SecurityException) {
-            false
-        }
-
+        val wifiOn = isWifiEnabled(context)
+        val btOn = isBluetoothEnabled(context)
         val mobileDataOn = isMobileDataEnabled(context)
+        val dndOn = isDndEnabled(context)
+        val locationOn = isLocationEnabled(context)
+        val nfcOn = isNfcEnabled(context)
+        val airplaneOn = isAirplaneModeEnabled(context)
+        val hotspotState = readHotspotState(context)
+        val hotspotOn = hotspotState == true
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-        val dndOn = nm != null && nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
         val dndGranted = nm?.isNotificationPolicyAccessGranted ?: false
-
-        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-        val locationOn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            lm?.isLocationEnabled ?: false
-        } else {
-            true
-        }
-
-        val nfcAdapter = NfcAdapter.getDefaultAdapter(context)
-        val nfcOn = nfcAdapter?.isEnabled ?: false
-
-        val airplaneOn = Settings.Global.getInt(
-            context.contentResolver,
-            Settings.Global.AIRPLANE_MODE_ON,
-            0
-        ) != 0
 
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
         val batteryLevel = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: 80
@@ -86,9 +80,6 @@ object RadioController {
             true
         }
 
-        val shizukuAvailable = isShizukuAvailable()
-        val shizukuGranted = isShizukuGranted()
-
         val vpnGranted = try {
             VpnService.prepare(context) == null
         } catch (_: Throwable) {
@@ -103,7 +94,8 @@ object RadioController {
             "location" to locationOn,
             "nfc" to nfcOn,
             "airplane_mode" to airplaneOn,
-            "hotspot" to false,
+            "hotspot" to hotspotOn,
+            "hotspot_readable" to (hotspotState != null),
             "battery_level" to batteryLevel,
             "android_sdk" to Build.VERSION.SDK_INT,
             "android_release" to Build.VERSION.RELEASE,
@@ -113,11 +105,135 @@ object RadioController {
             "bluetooth_permission_granted" to btPermGranted,
             "notification_permission_granted" to notifPermGranted,
             "root_available" to isRootAvailable(),
-            "shizuku_available" to shizukuAvailable,
-            "shizuku_granted" to shizukuGranted,
+            "shizuku_available" to isShizukuAvailable(),
+            "shizuku_granted" to isShizukuGranted(),
             "vpn_guard_active" to NetPulseVpnGuardService.isActive,
             "vpn_permission_granted" to vpnGranted
         )
+    }
+
+    fun getTargetHardwareState(context: Context, target: String): Boolean? {
+        return when (target) {
+            "wifi" -> isWifiEnabled(context)
+            "bluetooth" -> isBluetoothEnabled(context)
+            "mobile_data" -> isMobileDataEnabled(context)
+            "dnd" -> isDndEnabled(context)
+            "location" -> isLocationEnabled(context)
+            "nfc" -> isNfcEnabled(context)
+            "airplane_mode" -> isAirplaneModeEnabled(context)
+            "hotspot" -> readHotspotState(context)
+            "ringer_mute" -> {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                am != null && am.ringerMode != AudioManager.RINGER_MODE_SILENT
+            }
+            else -> null
+        }
+    }
+
+    private fun isWifiEnabled(context: Context): Boolean {
+        return try {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            if (wm != null) {
+                wm.isWifiEnabled
+            } else {
+                Settings.Global.getInt(context.contentResolver, Settings.Global.WIFI_ON, 0) != 0
+            }
+        } catch (_: Throwable) {
+            try {
+                Settings.Global.getInt(context.contentResolver, Settings.Global.WIFI_ON, 0) != 0
+            } catch (_: Throwable) {
+                false
+            }
+        }
+    }
+
+    private fun isBluetoothEnabled(context: Context): Boolean {
+        return try {
+            val btManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            val btAdapter: BluetoothAdapter? = btManager?.adapter
+            btAdapter?.isEnabled ?: (Settings.Global.getInt(
+                context.contentResolver,
+                Settings.Global.BLUETOOTH_ON,
+                0
+            ) != 0)
+        } catch (_: SecurityException) {
+            try {
+                Settings.Global.getInt(
+                    context.contentResolver,
+                    Settings.Global.BLUETOOTH_ON,
+                    0
+                ) != 0
+            } catch (_: Throwable) {
+                false
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun isDndEnabled(context: Context): Boolean {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        return nm != null && nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+    }
+
+    private fun isLocationEnabled(context: Context): Boolean {
+        return try {
+            val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                lm?.isLocationEnabled ?: false
+            } else {
+                Settings.Secure.getInt(
+                    context.contentResolver,
+                    Settings.Secure.LOCATION_MODE,
+                    Settings.Secure.LOCATION_MODE_OFF
+                ) != Settings.Secure.LOCATION_MODE_OFF
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun isNfcEnabled(context: Context): Boolean {
+        return try {
+            val nfcAdapter = NfcAdapter.getDefaultAdapter(context)
+            nfcAdapter?.isEnabled ?: false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun isAirplaneModeEnabled(context: Context): Boolean {
+        return try {
+            Settings.Global.getInt(
+                context.contentResolver,
+                Settings.Global.AIRPLANE_MODE_ON,
+                0
+            ) != 0
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun readHotspotState(context: Context): Boolean? {
+        return try {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                ?: return null
+            val method = wm.javaClass.getDeclaredMethod("getWifiApState")
+            method.isAccessible = true
+            val state = method.invoke(wm) as? Int ?: return null
+            // WIFI_AP_STATE_ENABLING = 12, WIFI_AP_STATE_ENABLED = 13
+            state == 13 || state == 12
+        } catch (_: Throwable) {
+            try {
+                val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                    ?: return null
+                val method = wm.javaClass.getDeclaredMethod("isWifiApEnabled")
+                method.isAccessible = true
+                method.invoke(wm) as? Boolean
+            } catch (_: Throwable) {
+                null
+            }
+        }
     }
 
     fun isShizukuAvailable(): Boolean = false
@@ -130,17 +246,62 @@ object RadioController {
 
     @SuppressLint("MissingPermission")
     private fun isMobileDataEnabled(context: Context): Boolean {
+        val cr = context.contentResolver
+
+        // 1. Privileged/direct TelephonyManager check when allowed
         try {
             val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && tm != null) {
                 return tm.isDataEnabled
             }
-        } catch (_: Exception) {
+        } catch (_: SecurityException) {
+            // Expected on Android 10+ for regular apps; fall through to Settings.Global
+        } catch (_: Throwable) {
         }
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        val net = cm?.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(net) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+
+        // 2. Per-default-SIM Settings.Global key (accurate even when Wi-Fi is active & on dual-SIM)
+        try {
+            val subId = SubscriptionManager.getDefaultDataSubscriptionId()
+            if (subId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                val perSub = Settings.Global.getInt(cr, "mobile_data$subId", -1)
+                if (perSub == 0 || perSub == 1) {
+                    return perSub == 1
+                }
+            }
+        } catch (_: Throwable) {
+        }
+
+        // 3. Global mobile_data setting (world-readable on Android 10-17)
+        try {
+            val globalVal = Settings.Global.getInt(cr, "mobile_data", -1)
+            if (globalVal == 0 || globalVal == 1) {
+                return globalVal == 1
+            }
+        } catch (_: Throwable) {
+        }
+
+        // 4. Dual-SIM slot keys fallback
+        try {
+            val sim0 = Settings.Global.getInt(cr, "mobile_data0", -1)
+            val sim1 = Settings.Global.getInt(cr, "mobile_data1", -1)
+            if (sim0 == 1 || sim1 == 1) return true
+            if (sim0 == 0 || sim1 == 0) return false
+        } catch (_: Throwable) {
+        }
+
+        // 5. Fallback: inspect allNetworks (not only activeNetwork, which hides cellular under Wi-Fi)
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return false
+            @Suppress("DEPRECATION")
+            val networks = cm.allNetworks
+            networks.any { net ->
+                val caps = cm.getNetworkCapabilities(net)
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+            }
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun isRootAvailable(): Boolean {
@@ -158,9 +319,34 @@ object RadioController {
     }
 
     private fun runPrivilegedCommand(cmd: String): String? {
-        if (runShizukuCommand(cmd)) return "toggled_virtual_shizuku"
-        if (isRootAvailable() && runSuCommand(cmd)) return "toggled_virtual_root"
+        if (runShizukuCommand(cmd)) return "toggled_shizuku"
+        if (isRootAvailable() && runSuCommand(cmd)) return "toggled_root"
         return null
+    }
+
+    fun stopVpnGuard(context: Context) {
+        if (!NetPulseVpnGuardService.isActive) return
+        try {
+            context.startService(
+                Intent(context, NetPulseVpnGuardService::class.java).apply {
+                    action = NetPulseVpnGuardService.ACTION_STOP
+                }
+            )
+        } catch (_: Exception) {
+        }
+    }
+
+    fun startVpnGuard(context: Context): Boolean {
+        return try {
+            context.startService(
+                Intent(context, NetPulseVpnGuardService::class.java).apply {
+                    action = NetPulseVpnGuardService.ACTION_START
+                }
+            )
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -170,7 +356,8 @@ object RadioController {
         turnOn: Boolean,
         fromBackground: Boolean = false,
         allowSettingsFallback: Boolean = true,
-        virtualOnly: Boolean = true
+        virtualOnly: Boolean = false,
+        onAccessibilityFinished: ((Map<String, String>) -> Unit)? = null
     ): Map<String, String> {
         val results = mutableMapOf<String, String>()
         val accessibilityTargets = mutableListOf<String>()
@@ -181,18 +368,19 @@ object RadioController {
             false
         }
 
+        // Turning Wi-Fi or Mobile Data back ON should always release VPN Guard.
         if (turnOn && (targets.contains("wifi") || targets.contains("mobile_data")) && NetPulseVpnGuardService.isActive) {
-            try {
-                context.startService(
-                    Intent(context, NetPulseVpnGuardService::class.java).apply {
-                        action = NetPulseVpnGuardService.ACTION_STOP
-                    }
-                )
-            } catch (_: Exception) {
-            }
+            stopVpnGuard(context)
         }
 
-        for (target in targets) {
+        for (target in targets.distinct()) {
+            // Check REAL hardware state first: only touch hardware that actually needs to change!
+            val currentOn = getTargetHardwareState(context, target)
+            if (currentOn != null && currentOn == turnOn) {
+                results[target] = if (turnOn) "already_on" else "already_off"
+                continue
+            }
+
             when (target) {
                 "dnd" -> {
                     val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -201,7 +389,7 @@ object RadioController {
                             if (turnOn) NotificationManager.INTERRUPTION_FILTER_PRIORITY
                             else NotificationManager.INTERRUPTION_FILTER_ALL
                         )
-                        results[target] = "toggled_virtual_native"
+                        results[target] = "toggled_native"
                     } else {
                         results[target] = "needs_dnd_permission"
                         if (!virtualOnly && !fromBackground && allowSettingsFallback && targets.size == 1) {
@@ -214,10 +402,10 @@ object RadioController {
                     try {
                         val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
                         val adapter = bm?.adapter
-                        if (adapter != null) {
+                        if (adapter != null && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
                             @Suppress("DEPRECATION")
                             val ok = if (turnOn) adapter.enable() else adapter.disable()
-                            if (ok) status = "toggled_virtual_native"
+                            if (ok) status = "toggled_native"
                         }
                     } catch (_: Exception) {
                     }
@@ -242,9 +430,9 @@ object RadioController {
                     var status: String? = null
                     try {
                         val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-                        if (wm != null) {
+                        if (wm != null && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                             @Suppress("DEPRECATION")
-                            if (wm.setWifiEnabled(turnOn)) status = "toggled_virtual_native"
+                            if (wm.setWifiEnabled(turnOn)) status = "toggled_native"
                         }
                     } catch (_: Exception) {
                     }
@@ -255,11 +443,7 @@ object RadioController {
                         results[target] = status
                     } else if (!turnOn && virtualOnly) {
                         if (vpnGranted) {
-                            context.startService(
-                                Intent(context, NetPulseVpnGuardService::class.java).apply {
-                                    action = NetPulseVpnGuardService.ACTION_START
-                                }
-                            )
+                            startVpnGuard(context)
                             results[target] = "toggled_virtual_vpn"
                         } else {
                             results[target] = "needs_vpn_permission"
@@ -287,11 +471,7 @@ object RadioController {
                         results[target] = status
                     } else if (!turnOn && virtualOnly) {
                         if (vpnGranted) {
-                            context.startService(
-                                Intent(context, NetPulseVpnGuardService::class.java).apply {
-                                    action = NetPulseVpnGuardService.ACTION_START
-                                }
-                            )
+                            startVpnGuard(context)
                             results[target] = "toggled_virtual_vpn"
                         } else {
                             results[target] = "needs_vpn_permission"
@@ -378,7 +558,7 @@ object RadioController {
                     val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
                     try {
                         am?.ringerMode = if (turnOn) AudioManager.RINGER_MODE_NORMAL else AudioManager.RINGER_MODE_SILENT
-                        results[target] = "toggled_virtual_native"
+                        results[target] = "toggled_native"
                     } catch (_: SecurityException) {
                         results[target] = "needs_dnd_permission"
                     }
@@ -387,18 +567,42 @@ object RadioController {
         }
 
         if (!virtualOnly && accessibilityTargets.isNotEmpty()) {
-            RadioAccessibilityService.instance?.enqueueToggles(accessibilityTargets, turnOn)
-        }
-
-        if (fromBackground) {
-            val pendingManual = results.filterValues {
-                it == "needs_accessibility" || it == "needs_dnd_permission" || it == "needs_vpn_permission"
-            }.keys
-            if (pendingManual.isNotEmpty()) {
-                postActionNotification(context, pendingManual.toList(), turnOn)
-            } else {
-                postCompletedNotification(context, targets, turnOn)
+            RadioAccessibilityService.instance?.enqueueToggles(
+                targets = accessibilityTargets,
+                turnOn = turnOn,
+                onComplete = { autoResults ->
+                    val merged = results.toMutableMap()
+                    merged.putAll(autoResults)
+                    if (!turnOn && (targets.contains("wifi") || targets.contains("mobile_data"))) {
+                        val wifiStillOn = isWifiEnabled(context)
+                        val dataStillOn = isMobileDataEnabled(context)
+                        if (!wifiStillOn && !dataStillOn && NetPulseVpnGuardService.isActive) {
+                            stopVpnGuard(context)
+                        }
+                    }
+                    if (fromBackground) {
+                        postVerificationNotification(context, targets, turnOn)
+                    }
+                    onAccessibilityFinished?.invoke(merged)
+                }
+            )
+        } else {
+            if (!turnOn && !virtualOnly && (targets.contains("wifi") || targets.contains("mobile_data"))) {
+                if (!isWifiEnabled(context) && !isMobileDataEnabled(context) && NetPulseVpnGuardService.isActive) {
+                    stopVpnGuard(context)
+                }
             }
+            if (fromBackground) {
+                val pendingManual = results.filterValues {
+                    it == "needs_accessibility" || it == "needs_dnd_permission" || it == "needs_vpn_permission"
+                }.keys
+                if (pendingManual.isNotEmpty()) {
+                    postActionNotification(context, pendingManual.toList(), turnOn)
+                } else {
+                    postVerificationNotification(context, targets, turnOn)
+                }
+            }
+            onAccessibilityFinished?.invoke(results)
         }
 
         return results
@@ -412,13 +616,21 @@ object RadioController {
         val status = getDeviceStatus(context)
         val mismatches = mutableListOf<String>()
         val targetStates = mutableMapOf<String, Boolean>()
+        val vpnCutTargets = mutableListOf<String>()
+        val hotspotReadable = status["hotspot_readable"] == true
         val vpnActive = NetPulseVpnGuardService.isActive
 
         for (t in targets) {
             val actual = status[t] as? Boolean ?: false
-            val virtuallyCut = !expectedOn && (t == "wifi" || t == "mobile_data") && vpnActive
-            targetStates[t] = if (virtuallyCut) false else actual
-            if (t != "hotspot" && actual != expectedOn && !virtuallyCut) {
+            targetStates[t] = actual
+            if (t == "hotspot" && !hotspotReadable) {
+                continue
+            }
+            val maskedByVpn = !expectedOn && (t == "wifi" || t == "mobile_data") && vpnActive && actual
+            if (maskedByVpn) {
+                vpnCutTargets.add(t)
+            }
+            if (actual != expectedOn) {
                 mismatches.add(t)
             }
         }
@@ -427,7 +639,8 @@ object RadioController {
             "verified" to mismatches.isEmpty(),
             "mismatches" to mismatches,
             "states" to targetStates,
-            "vpn_guard_active" to vpnActive
+            "vpn_guard_active" to vpnActive,
+            "vpn_cut_targets" to vpnCutTargets
         )
     }
 
@@ -451,15 +664,27 @@ object RadioController {
         nm.createNotificationChannel(channel)
     }
 
-    private fun postCompletedNotification(context: Context, targets: List<String>, turnOn: Boolean) {
+    private fun postVerificationNotification(context: Context, targets: List<String>, turnOn: Boolean) {
+        val verification = verifyTargetsState(context, targets, turnOn)
+        val mismatches = (verification["mismatches"] as? List<*>)?.map { it.toString() } ?: emptyList()
+        val vpnCut = (verification["vpn_cut_targets"] as? List<*>)?.map { it.toString() } ?: emptyList()
         ensureNotificationChannel(context)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val actionWord = if (turnOn) "enabled" else "turned off"
-        val summary = targets.joinToString(", ") { it.replace("_", " ").uppercase() }
+        val title = when {
+            mismatches.isEmpty() -> "NetPulse AI Timer Verified"
+            vpnCut.size == mismatches.size && vpnCut.isNotEmpty() -> "NetPulse AI VPN Cut Active"
+            else -> "NetPulse AI Timer Partially Verified"
+        }
+        val text = when {
+            mismatches.isEmpty() -> "Hardware $actionWord: ${targets.joinToString(", ") { it.replace("_", " ").uppercase() }}"
+            vpnCut.size == mismatches.size && vpnCut.isNotEmpty() -> "Traffic blocked via VPN Guard: ${vpnCut.joinToString(", ") { it.replace("_", " ").uppercase() }}"
+            else -> "Still ${if (turnOn) "OFF" else "ON"}: ${mismatches.joinToString(", ") { it.replace("_", " ").uppercase() }}"
+        }
         val notif = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("NetPulse AI Timer Verified")
-            .setContentText("Virtually $actionWord: $summary")
+            .setContentTitle(title)
+            .setContentText(text)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .build()
@@ -486,7 +711,7 @@ object RadioController {
         val notif = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle("NetPulse Timer: Tap to ${if (turnOn) "Enable" else "Turn Off"}")
-            .setContentText("$summary (Enable Shizuku or Accessibility for auto mode)")
+            .setContentText("$summary (Enable NetPulse Accessibility for auto mode)")
             .setContentIntent(pi)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
@@ -502,7 +727,8 @@ object RadioController {
         period: String,
         targets: List<String>,
         turnOn: Boolean,
-        repeatDaily: Boolean
+        repeatDaily: Boolean,
+        virtualOnly: Boolean = getVirtualOnlyPref(context)
     ): Long {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val hour24 = when {
@@ -530,6 +756,7 @@ object RadioController {
             putExtra("hour_12", hour12)
             putExtra("minute", minute)
             putExtra("period", period)
+            putExtra("virtual_only", virtualOnly)
         }
 
         val requestCode = scheduleId.hashCode()
