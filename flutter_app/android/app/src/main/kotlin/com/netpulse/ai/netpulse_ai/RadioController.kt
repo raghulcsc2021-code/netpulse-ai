@@ -23,6 +23,7 @@ import android.provider.Settings
 import android.telephony.TelephonyManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import rikka.shizuku.Shizuku
 import java.util.Calendar
 
 object RadioController {
@@ -85,6 +86,9 @@ object RadioController {
             true
         }
 
+        val shizukuAvailable = isShizukuAvailable()
+        val shizukuGranted = isShizukuGranted()
+
         return mapOf(
             "wifi" to wifiOn,
             "bluetooth" to btOn,
@@ -102,8 +106,55 @@ object RadioController {
             "dnd_policy_granted" to dndGranted,
             "bluetooth_permission_granted" to btPermGranted,
             "notification_permission_granted" to notifPermGranted,
-            "root_available" to isRootAvailable()
+            "root_available" to isRootAvailable(),
+            "shizuku_available" to shizukuAvailable,
+            "shizuku_granted" to shizukuGranted
         )
+    }
+
+    fun isShizukuAvailable(): Boolean {
+        return try {
+            Shizuku.pingBinder()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun isShizukuGranted(): Boolean {
+        return try {
+            Shizuku.pingBinder() &&
+                Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun requestShizukuPermission() {
+        try {
+            if (Shizuku.pingBinder() &&
+                Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED
+            ) {
+                Shizuku.requestPermission(1002)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun runShizukuCommand(cmd: String): Boolean {
+        if (!isShizukuGranted()) return false
+        return try {
+            val method = Shizuku::class.java.getDeclaredMethod(
+                "newProcess",
+                Array<String>::class.java,
+                Array<String>::class.java,
+                String::class.java
+            )
+            method.isAccessible = true
+            val proc = method.invoke(null, arrayOf("sh", "-c", cmd), null, null) as Process
+            proc.waitFor() == 0
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -135,6 +186,12 @@ object RadioController {
         }
     }
 
+    private fun runPrivilegedCommand(cmd: String): String? {
+        if (runShizukuCommand(cmd)) return "toggled_virtual_shizuku"
+        if (isRootAvailable() && runSuCommand(cmd)) return "toggled_virtual_root"
+        return null
+    }
+
     @SuppressLint("MissingPermission")
     fun executeTargets(
         context: Context,
@@ -146,7 +203,6 @@ object RadioController {
         val results = mutableMapOf<String, String>()
         val accessibilityTargets = mutableListOf<String>()
         val hasAccessibility = RadioAccessibilityService.instance != null
-        val hasRoot = isRootAvailable()
 
         for (target in targets) {
             when (target) {
@@ -157,7 +213,7 @@ object RadioController {
                             if (turnOn) NotificationManager.INTERRUPTION_FILTER_PRIORITY
                             else NotificationManager.INTERRUPTION_FILTER_ALL
                         )
-                        results[target] = "toggled_native"
+                        results[target] = "toggled_virtual_native"
                     } else {
                         results[target] = "needs_dnd_permission"
                         if (!fromBackground && allowSettingsFallback && targets.size == 1) {
@@ -166,21 +222,22 @@ object RadioController {
                     }
                 }
                 "bluetooth" -> {
-                    var done = false
+                    var status: String? = null
                     try {
                         val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
                         val adapter = bm?.adapter
                         if (adapter != null) {
                             @Suppress("DEPRECATION")
-                            done = if (turnOn) adapter.enable() else adapter.disable()
+                            val ok = if (turnOn) adapter.enable() else adapter.disable()
+                            if (ok) status = "toggled_virtual_native"
                         }
                     } catch (_: Exception) {
                     }
-                    if (!done && hasRoot) {
-                        done = runSuCommand("svc bluetooth ${if (turnOn) "enable" else "disable"}")
+                    if (status == null) {
+                        status = runPrivilegedCommand("svc bluetooth ${if (turnOn) "enable" else "disable"}")
                     }
-                    if (done) {
-                        results[target] = "toggled_native"
+                    if (status != null) {
+                        results[target] = status
                     } else if (hasAccessibility) {
                         accessibilityTargets.add(target)
                         results[target] = "queued_accessibility"
@@ -192,20 +249,20 @@ object RadioController {
                     }
                 }
                 "wifi" -> {
-                    var done = false
+                    var status: String? = null
                     try {
                         val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
                         if (wm != null) {
                             @Suppress("DEPRECATION")
-                            done = wm.setWifiEnabled(turnOn)
+                            if (wm.setWifiEnabled(turnOn)) status = "toggled_virtual_native"
                         }
                     } catch (_: Exception) {
                     }
-                    if (!done && hasRoot) {
-                        done = runSuCommand("svc wifi ${if (turnOn) "enable" else "disable"}")
+                    if (status == null) {
+                        status = runPrivilegedCommand("svc wifi ${if (turnOn) "enable" else "disable"}")
                     }
-                    if (done) {
-                        results[target] = "toggled_native"
+                    if (status != null) {
+                        results[target] = status
                     } else if (hasAccessibility) {
                         accessibilityTargets.add(target)
                         results[target] = "queued_accessibility"
@@ -222,12 +279,9 @@ object RadioController {
                     }
                 }
                 "mobile_data" -> {
-                    var done = false
-                    if (hasRoot) {
-                        done = runSuCommand("svc data ${if (turnOn) "enable" else "disable"}")
-                    }
-                    if (done) {
-                        results[target] = "toggled_root"
+                    val status = runPrivilegedCommand("svc data ${if (turnOn) "enable" else "disable"}")
+                    if (status != null) {
+                        results[target] = status
                     } else if (hasAccessibility) {
                         accessibilityTargets.add(target)
                         results[target] = "queued_accessibility"
@@ -244,7 +298,10 @@ object RadioController {
                     }
                 }
                 "location" -> {
-                    if (hasAccessibility) {
+                    val status = runPrivilegedCommand("settings put secure location_mode ${if (turnOn) 3 else 0}")
+                    if (status != null) {
+                        results[target] = status
+                    } else if (hasAccessibility) {
                         accessibilityTargets.add(target)
                         results[target] = "queued_accessibility"
                     } else {
@@ -255,12 +312,9 @@ object RadioController {
                     }
                 }
                 "nfc" -> {
-                    var done = false
-                    if (hasRoot) {
-                        done = runSuCommand("svc nfc ${if (turnOn) "enable" else "disable"}")
-                    }
-                    if (done) {
-                        results[target] = "toggled_root"
+                    val status = runPrivilegedCommand("svc nfc ${if (turnOn) "enable" else "disable"}")
+                    if (status != null) {
+                        results[target] = status
                     } else if (hasAccessibility) {
                         accessibilityTargets.add(target)
                         results[target] = "queued_accessibility"
@@ -272,14 +326,10 @@ object RadioController {
                     }
                 }
                 "airplane_mode" -> {
-                    if (hasRoot) {
-                        val done = runSuCommand("cmd connectivity airplane-mode ${if (turnOn) "enable" else "disable"}")
-                        if (done) {
-                            results[target] = "toggled_root"
-                            continue
-                        }
-                    }
-                    if (hasAccessibility) {
+                    val status = runPrivilegedCommand("cmd connectivity airplane-mode ${if (turnOn) "enable" else "disable"}")
+                    if (status != null) {
+                        results[target] = status
+                    } else if (hasAccessibility) {
                         accessibilityTargets.add(target)
                         results[target] = "queued_accessibility"
                     } else {
@@ -304,7 +354,7 @@ object RadioController {
                     val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
                     try {
                         am?.ringerMode = if (turnOn) AudioManager.RINGER_MODE_NORMAL else AudioManager.RINGER_MODE_SILENT
-                        results[target] = "toggled_native"
+                        results[target] = "toggled_virtual_native"
                     } catch (_: SecurityException) {
                         results[target] = "needs_dnd_permission"
                     }
@@ -328,6 +378,30 @@ object RadioController {
         }
 
         return results
+    }
+
+    fun verifyTargetsState(
+        context: Context,
+        targets: List<String>,
+        expectedOn: Boolean
+    ): Map<String, Any> {
+        val status = getDeviceStatus(context)
+        val mismatches = mutableListOf<String>()
+        val targetStates = mutableMapOf<String, Boolean>()
+
+        for (t in targets) {
+            val actual = status[t] as? Boolean ?: false
+            targetStates[t] = actual
+            if (t != "hotspot" && actual != expectedOn) {
+                mismatches.add(t)
+            }
+        }
+
+        return mapOf(
+            "verified" to mismatches.isEmpty(),
+            "mismatches" to mismatches,
+            "states" to targetStates
+        )
     }
 
     private fun openIntentSafe(context: Context, intent: Intent) {
@@ -357,8 +431,8 @@ object RadioController {
         val summary = targets.joinToString(", ") { it.replace("_", " ").uppercase() }
         val notif = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("NetPulse AI Timer Executed")
-            .setContentText("Automatically $actionWord: $summary")
+            .setContentTitle("NetPulse AI Timer Verified")
+            .setContentText("Virtually $actionWord: $summary")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .build()
@@ -385,7 +459,7 @@ object RadioController {
         val notif = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle("NetPulse Timer: Tap to ${if (turnOn) "Enable" else "Turn Off"}")
-            .setContentText("$summary (Enable NetPulse Accessibility for 100% auto mode)")
+            .setContentText("$summary (Enable Shizuku or Accessibility for auto mode)")
             .setContentIntent(pi)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)

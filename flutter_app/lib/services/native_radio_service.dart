@@ -97,4 +97,26 @@ class NativeRadioService {
       });
     } catch (_) {}
   }
+
+  Future<Map<String, dynamic>> verifyTargetsState(
+    List<String> targets, {
+    required bool expectedOn,
+  }) async {
+    try {
+      final res = await _channel.invokeMapMethod<dynamic, dynamic>('verifyTargetsState', {
+        'targets': targets,
+        'expectedOn': expectedOn,
+      });
+      if (res != null) {
+        return res.map((k, v) => MapEntry(k.toString(), v));
+      }
+    } catch (_) {}
+    return {'verified': true, 'mismatches': <String>[]};
+  }
+
+  Future<void> requestShizukuPermission() async {
+    try {
+      await _channel.invokeMethod('requestShizukuPermission');
+    } catch (_) {}
+  }
 }

@@ -64,6 +64,27 @@ class FakeNativeRadioService extends NativeRadioService {
     required bool enabled,
     String model = 'gemini-2.5-flash',
   }) async {}
+
+  int verifyCalls = 0;
+  bool simulateInitialWifiMismatch = false;
+
+  @override
+  Future<Map<String, dynamic>> verifyTargetsState(
+    List<String> targets, {
+    required bool expectedOn,
+  }) async {
+    verifyCalls++;
+    if (simulateInitialWifiMismatch && verifyCalls == 1 && targets.contains('wifi')) {
+      return {
+        'verified': false,
+        'mismatches': ['wifi'],
+      };
+    }
+    return {'verified': true, 'mismatches': <String>[]};
+  }
+
+  @override
+  Future<void> requestShizukuPermission() async {}
 }
 
 void main() {
@@ -146,6 +167,25 @@ void main() {
     expect(fakeNative.calls.first['targets'], ['wifi', 'bluetooth', 'mobile_data', 'location', 'nfc']);
     expect(fakeNative.calls.last['targets'], ['dnd']);
     expect(fakeNative.calls.last['turnOn'], isTrue);
+    expect(provider.lastVerificationPassed, isTrue);
+    expect(provider.lastVerificationSummary, contains('Verified OFF'));
+  });
+
+  test('verifyAndRetry automatically retries mismatched radio and verifies OFF', () async {
+    final fakeNative = FakeNativeRadioService(accessibilityEnabled: true, dndGranted: false)
+      ..simulateInitialWifiMismatch = true;
+    final provider = NetPulseProvider(
+      nativeService: fakeNative,
+      aiService: AiBackendService(baseUrl: 'http://127.0.0.1:59999'),
+    );
+    await provider.init();
+    await provider.executeTargetsNow(['wifi', 'bluetooth'], turnOn: false);
+
+    expect(fakeNative.verifyCalls, 2);
+    expect(fakeNative.calls.length, 2);
+    expect(fakeNative.calls[1]['targets'], ['wifi']);
+    expect(provider.lastVerificationPassed, isTrue);
+    expect(provider.lastVerificationSummary, contains('Verified OFF'));
   });
 
   testWidgets('Cut All Radios Now shows 1-tap Accessibility setup when not enabled', (tester) async {

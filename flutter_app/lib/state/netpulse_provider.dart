@@ -26,6 +26,8 @@ class NetPulseProvider extends ChangeNotifier {
   String geminiApiKey = '';
   bool geminiAgentEnabled = true;
   String geminiModel = 'gemini-2.5-flash';
+  String? lastVerificationSummary;
+  bool lastVerificationPassed = true;
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
@@ -123,13 +125,14 @@ class NetPulseProvider extends ChangeNotifier {
       turnOn: turnOn,
       allowSettingsFallback: false,
     );
-    await _addLog(
-      'Gemini 3.5 Flash executed (${turnOn ? "ON" : "OFF"}): ${targets.join(", ")}',
-    );
     final usedAccessibility = res.values.any((v) => v == 'queued_accessibility');
     if (usedAccessibility) {
       await Future.delayed(const Duration(milliseconds: 1100));
     }
+    await _verifyAndRetry(targets, expectedOn: turnOn, initialResult: res);
+    await _addLog(
+      'AI executed (${turnOn ? "ON" : "OFF"}): ${targets.join(", ")} -> ${lastVerificationSummary ?? "done"}',
+    );
     await refreshAll();
     isBusy = false;
     notifyListeners();
@@ -147,6 +150,7 @@ class NetPulseProvider extends ChangeNotifier {
     if (usedAccessibility) {
       await Future.delayed(const Duration(milliseconds: 900));
     }
+    await _verifyAndRetry([targetId], expectedOn: turnOn, initialResult: res);
     await refreshAll();
     isBusy = false;
     notifyListeners();
@@ -165,16 +169,55 @@ class NetPulseProvider extends ChangeNotifier {
     if (status.dndPolicyGranted) {
       await _native.executeTargets(['dnd'], turnOn: true, allowSettingsFallback: false);
     }
-    await _addLog('Cut All Radios executed: ${res.entries.map((e) => "${e.key}=${e.value}").join(", ")}');
     final usedAccessibility = res.values.any((v) => v == 'queued_accessibility');
     if (usedAccessibility) {
       await Future.delayed(const Duration(milliseconds: 1100));
     }
+    await _verifyAndRetry(targets, expectedOn: false, initialResult: res);
+    await _addLog('Cut All Radios -> ${lastVerificationSummary ?? "executed"}');
     await refreshAll();
     isBusy = false;
     notifyListeners();
     return res;
   }
+
+  Future<void> _verifyAndRetry(
+    List<String> targets, {
+    required bool expectedOn,
+    required Map<String, String> initialResult,
+  }) async {
+    var verify = await _native.verifyTargetsState(targets, expectedOn: expectedOn);
+    var mismatches = (verify['mismatches'] as List<dynamic>? ?? [])
+        .map((e) => e.toString())
+        .where((m) => initialResult[m] != 'needs_accessibility')
+        .toList();
+
+    if (mismatches.isNotEmpty) {
+      final retryRes = await _native.executeTargets(
+        mismatches,
+        turnOn: expectedOn,
+        allowSettingsFallback: false,
+      );
+      if (retryRes.values.any((v) => v == 'queued_accessibility')) {
+        await Future.delayed(const Duration(milliseconds: 950));
+      }
+      verify = await _native.verifyTargetsState(targets, expectedOn: expectedOn);
+      mismatches = (verify['mismatches'] as List<dynamic>? ?? [])
+          .map((e) => e.toString())
+          .toList();
+    }
+
+    lastVerificationPassed = mismatches.isEmpty;
+    if (mismatches.isEmpty) {
+      lastVerificationSummary =
+          'Verified ${expectedOn ? "ON" : "OFF"}: ${targets.map((t) => t.replaceAll("_", " ").toUpperCase()).join(", ")}';
+    } else {
+      lastVerificationSummary =
+          'Still ${expectedOn ? "OFF" : "ON"}: ${mismatches.map((t) => t.replaceAll("_", " ").toUpperCase()).join(", ")}';
+    }
+  }
+
+  Future<void> requestShizukuPermission() => _native.requestShizukuPermission();
 
   Future<void> addOrUpdateSchedule(RadioSchedule schedule) async {
     final idx = schedules.indexWhere((s) => s.id == schedule.id);

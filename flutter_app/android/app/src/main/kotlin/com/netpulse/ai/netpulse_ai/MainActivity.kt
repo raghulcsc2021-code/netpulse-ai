@@ -101,6 +101,15 @@ class MainActivity : FlutterActivity() {
                     GeminiUiAgent.saveConfig(this, apiKey, enabled, model)
                     result.success(true)
                 }
+                "verifyTargetsState" -> {
+                    val targets = call.argument<List<String>>("targets") ?: emptyList()
+                    val expectedOn = call.argument<Boolean>("expectedOn") ?: false
+                    result.success(RadioController.verifyTargetsState(this, targets, expectedOn))
+                }
+                "requestShizukuPermission" -> {
+                    RadioController.requestShizukuPermission()
+                    result.success(true)
+                }
                 else -> result.notImplemented()
             }
         }

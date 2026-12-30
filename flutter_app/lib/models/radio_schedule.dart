@@ -142,6 +142,8 @@ class DeviceRadioStatus {
     this.exactAlarmGranted = true,
     this.dndPolicyGranted = false,
     this.rootAvailable = false,
+    this.shizukuAvailable = false,
+    this.shizukuGranted = false,
   });
 
   final bool wifi;
@@ -159,6 +161,8 @@ class DeviceRadioStatus {
   final bool exactAlarmGranted;
   final bool dndPolicyGranted;
   final bool rootAvailable;
+  final bool shizukuAvailable;
+  final bool shizukuGranted;
 
   bool isTargetOn(String id) {
     switch (id) {
@@ -200,6 +204,8 @@ class DeviceRadioStatus {
       exactAlarmGranted: map['exact_alarm_granted'] ?? true,
       dndPolicyGranted: map['dnd_policy_granted'] == true,
       rootAvailable: map['root_available'] == true,
+      shizukuAvailable: map['shizuku_available'] == true,
+      shizukuGranted: map['shizuku_granted'] == true,
     );
   }
 }

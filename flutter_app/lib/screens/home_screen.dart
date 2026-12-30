@@ -137,9 +137,13 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     } else {
       messenger.showSnackBar(
-        const SnackBar(
-          content: Text('All radios turned off directly!'),
-          backgroundColor: Color(0xFF059669),
+        SnackBar(
+          content: Text(
+            provider.lastVerificationSummary ?? 'All radios turned off & verified!',
+          ),
+          backgroundColor: provider.lastVerificationPassed
+              ? const Color(0xFF059669)
+              : const Color(0xFFB45309),
         ),
       );
     }
@@ -975,6 +979,15 @@ class _HomeScreenState extends State<HomeScreen> {
                 granted: status.accessibilityEnabled,
                 onTap: provider.openAccessibilitySettings,
                 actionLabel: 'Configure',
+              ),
+              _PermissionTile(
+                title: 'Shizuku Virtual Silent Mode (Zero Tiles)',
+                subtitle: status.shizukuAvailable
+                    ? 'Shizuku detected — turns off Wi-Fi, BT & Data silently with no UI'
+                    : 'Optional: install Shizuku for 100% invisible background shutoff',
+                granted: status.shizukuGranted,
+                onTap: provider.requestShizukuPermission,
+                actionLabel: status.shizukuAvailable ? 'Authorize' : 'Check',
               ),
               _PermissionTile(
                 title: 'Exact 12h AM/PM Alarms',
