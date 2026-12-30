@@ -312,7 +312,7 @@ class RadioAccessibilityService : AccessibilityService() {
             }
             handler.postDelayed({
                 runDirectSettingsSequence(targets, index + 1, batchResults, onComplete)
-            }, 90L)
+            }, 180L)
         }
 
         val timeoutRunnable = Runnable {
@@ -322,7 +322,7 @@ class RadioAccessibilityService : AccessibilityService() {
             cb?.invoke(matched)
         }
         activeDirectTimeout = timeoutRunnable
-        handler.postDelayed(timeoutRunnable, 1800L)
+        handler.postDelayed(timeoutRunnable, 2200L)
 
         try {
             intent.addFlags(
@@ -341,11 +341,7 @@ class RadioAccessibilityService : AccessibilityService() {
 
     private fun buildDirectSettingsIntent(target: String): Intent? {
         return when (target) {
-            "wifi" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                Intent(Settings.Panel.ACTION_WIFI)
-            } else {
-                Intent(Settings.ACTION_WIFI_SETTINGS)
-            }
+            "wifi" -> Intent(Settings.ACTION_WIFI_SETTINGS)
             "mobile_data" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
             } else {
@@ -375,31 +371,42 @@ class RadioAccessibilityService : AccessibilityService() {
         activeDirectClicked = true
         val swState = readNodeCheckedState(sw)
         if (swState == null || swState != turnOn) {
-            // Try instant ACTION_CLICK on switch or its clickable row first
             val clicked = performInstantClick(sw)
             if (!clicked) {
                 pressTileWithTouch(sw)
             }
         }
 
-        // Verify hardware state quickly; handle confirmation dialog if OEM asks
-        waitForHardwareState(target, turnOn, 0, 8) { matched ->
+        // Verify hardware state quickly; if ACTION_CLICK didn't toggle, retry with touch gesture
+        waitForHardwareState(target, turnOn, 0, 4) { matched ->
             if (matched) {
                 val cb = activeDirectCallback
                 clearDirectWait()
                 cb?.invoke(true)
             } else {
-                val confirmed = tryConfirmDialog(turnOn)
-                if (confirmed) {
-                    waitForHardwareState(target, turnOn, 0, 6) { cMatch ->
+                val retrySw = findBestMasterSwitch(getSystemUiRoots(), target)
+                if (retrySw != null && !isTargetAlreadyDesired(target, turnOn)) {
+                    pressTileWithTouch(retrySw)
+                }
+                waitForHardwareState(target, turnOn, 0, 6) { retryMatched ->
+                    if (retryMatched) {
                         val cb = activeDirectCallback
                         clearDirectWait()
-                        cb?.invoke(cMatch)
+                        cb?.invoke(true)
+                    } else {
+                        val confirmed = tryConfirmDialog(turnOn)
+                        if (confirmed) {
+                            waitForHardwareState(target, turnOn, 0, 6) { cMatch ->
+                                val cb = activeDirectCallback
+                                clearDirectWait()
+                                cb?.invoke(cMatch)
+                            }
+                        } else {
+                            val cb = activeDirectCallback
+                            clearDirectWait()
+                            cb?.invoke(isTargetAlreadyDesired(target, turnOn))
+                        }
                     }
-                } else {
-                    val cb = activeDirectCallback
-                    clearDirectWait()
-                    cb?.invoke(isTargetAlreadyDesired(target, turnOn))
                 }
             }
         }
