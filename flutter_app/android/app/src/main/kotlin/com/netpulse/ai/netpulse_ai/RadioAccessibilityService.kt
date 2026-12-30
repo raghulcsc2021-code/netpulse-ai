@@ -160,35 +160,27 @@ class RadioAccessibilityService : AccessibilityService() {
             return
         }
 
-        val hasDirectWifi = findMatchingTileNode(root, listOf("wi-fi", "wifi")) != null
-        val hasDirectData = findMatchingTileNode(root, listOf("mobile data", "cellular")) != null
-
-        if (hasDirectWifi || hasDirectData) {
-            for ((target, turnOn) in internetTargets) {
-                val freshRoot = rootInActiveWindow ?: root
-                toggleTileIfNeeded(freshRoot, target, turnOn)
-            }
-            handler.postDelayed(onDone, 300)
-            return
-        }
-
         val internetTile = findMatchingTileNode(root, listOf("internet"))
-        if (internetTile == null) {
-            onDone()
+        if (internetTile != null) {
+            clickNodeOrParent(internetTile)
+            handler.postDelayed({
+                toggleInternetSwitchesSequentially(internetTargets, 0) {
+                    val doneRoot = rootInActiveWindow
+                    if (doneRoot != null) {
+                        val doneBtn = findMatchingTileNode(doneRoot, listOf("done", "close"))
+                        if (doneBtn != null) clickNodeOrParent(doneBtn)
+                    }
+                    handler.postDelayed(onDone, 300)
+                }
+            }, 600)
             return
         }
 
-        clickNodeOrParent(internetTile)
-        handler.postDelayed({
-            toggleInternetSwitchesSequentially(internetTargets, 0) {
-                val doneRoot = rootInActiveWindow
-                if (doneRoot != null) {
-                    val doneBtn = findMatchingTileNode(doneRoot, listOf("done", "close"))
-                    if (doneBtn != null) clickNodeOrParent(doneBtn)
-                }
-                handler.postDelayed(onDone, 300)
-            }
-        }, 600)
+        for ((target, turnOn) in internetTargets) {
+            val freshRoot = rootInActiveWindow ?: root
+            toggleTileIfNeeded(freshRoot, target, turnOn)
+        }
+        handler.postDelayed(onDone, 350)
     }
 
     private fun toggleInternetSwitchesSequentially(

@@ -219,9 +219,9 @@ class AiBackendService {
     final systemPrompt =
         'You are NetPulse AI Android radio automation planner. Current local time: ${now.hour}:${now.minute.toString().padLeft(2, '0')}. '
         'Extract radio automation from the user command. Return strict JSON only with keys: '
-        'label (string), execute_now (boolean, true if user wants immediate execution like "now", "right now", "immediately"), '
+        'label (string), execute_now (boolean, true if the user gives an immediate command with NO future time/schedule, e.g. "turn off all radios", "disable wifi", "cut bluetooth now"; false only if a time/duration/daily schedule is specified), '
         'hour_12 (1..12), minute (0..59), period ("AM" or "PM"), '
-        'targets (non-empty array from: wifi, bluetooth, mobile_data, dnd, location, hotspot, nfc, airplane_mode), '
+        'targets (non-empty array from: wifi, bluetooth, mobile_data, dnd, location, hotspot, nfc, airplane_mode; for "all radios" use ["wifi","bluetooth","mobile_data","location","nfc"]), '
         'action ("turn_off" or "turn_on"), repeat_daily (boolean), explanation (string).';
 
     for (final modelId in modelsToTry) {
@@ -257,7 +257,7 @@ class AiBackendService {
         final executeNow = parsed['execute_now'] == true;
         final schedule = RadioSchedule(
           id: DateTime.now().millisecondsSinceEpoch.toString(),
-          label: parsed['label']?.toString() ?? 'Gemini 3.5 Flash Automation',
+          label: parsed['label']?.toString() ?? 'Gemini Automation',
           hour12: ((parsed['hour_12'] as num?)?.toInt() ?? 11).clamp(1, 12),
           minute: ((parsed['minute'] as num?)?.toInt() ?? 0).clamp(0, 59),
           period: parsed['period']?.toString().toUpperCase() == 'AM' ? 'AM' : 'PM',
@@ -302,12 +302,12 @@ class AiBackendService {
       }
     });
 
-    if (text.contains('sleep') ||
-        text.contains('bed') ||
-        text.contains('night') ||
-        text.contains('all radios') ||
-        text.contains('everything')) {
-      for (final t in ['wifi', 'bluetooth', 'mobile_data', 'dnd']) {
+    if (text.contains('all radios') || text.contains('everything') || text.contains('all connections')) {
+      for (final t in ['wifi', 'bluetooth', 'mobile_data', 'location', 'nfc']) {
+        if (!targets.contains(t)) targets.add(t);
+      }
+    } else if (text.contains('sleep') || text.contains('bed') || text.contains('night')) {
+      for (final t in ['wifi', 'bluetooth', 'mobile_data']) {
         if (!targets.contains(t)) targets.add(t);
       }
     }
@@ -316,11 +316,7 @@ class AiBackendService {
     }
 
     final turnOn = (text.contains('turn on') || text.contains('enable')) &&
-        !(text.contains('turn off') || text.contains('disable'));
-
-    final executeNow = text.contains('right now') ||
-        text.contains('immediately') ||
-        RegExp(r'\bnow\b').hasMatch(text);
+        !(text.contains('turn off') || text.contains('disable') || text.contains('cut'));
 
     int hour12 = 11;
     int minute = 0;
@@ -360,6 +356,20 @@ class AiBackendService {
         text.contains('daily') ||
         text.contains('night') ||
         text.contains('routine');
+
+    final hasExplicitSchedule = timeFound ||
+        text.contains('every') ||
+        text.contains('daily') ||
+        text.contains('schedule') ||
+        text.contains('timer') ||
+        text.contains('tonight') ||
+        text.contains('morning') ||
+        text.contains('midnight');
+
+    final executeNow = text.contains('right now') ||
+        text.contains('immediately') ||
+        RegExp(r'\bnow\b').hasMatch(text) ||
+        !hasExplicitSchedule;
 
     final schedule = RadioSchedule(
       id: DateTime.now().millisecondsSinceEpoch.toString(),

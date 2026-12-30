@@ -120,6 +120,15 @@ void main() {
     expect(parsed.schedule.minute, 30);
     expect(parsed.schedule.period, 'PM');
     expect(parsed.schedule.repeatDaily, isTrue);
+    expect(parsed.executeNow, isFalse);
+
+    final immediate = await ai.parseNaturalLanguageSchedule('turn off all radios');
+    expect(immediate.executeNow, isTrue);
+    expect(immediate.schedule.turnOn, isFalse);
+    expect(
+      immediate.schedule.targets,
+      containsAll(['wifi', 'bluetooth', 'mobile_data', 'location', 'nfc']),
+    );
   });
 
   test('killAllRadiosNow turns off all radios directly when Accessibility is enabled', () async {

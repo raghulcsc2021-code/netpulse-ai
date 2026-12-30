@@ -716,19 +716,48 @@ class _HomeScreenState extends State<HomeScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Row(
+              Row(
                 children: [
-                  Icon(Icons.auto_awesome_rounded, color: Color(0xFFA78BFA)),
-                  SizedBox(width: 8),
-                  Text(
-                    'AI Natural Language Automation',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                  const Icon(Icons.auto_awesome_rounded, color: Color(0xFFA78BFA)),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'AI Natural Language Automation',
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                  InkWell(
+                    onTap: provider.status.accessibilityEnabled
+                        ? null
+                        : provider.openAccessibilitySettings,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: (provider.status.accessibilityEnabled
+                                ? const Color(0xFF10B981)
+                                : Colors.amber)
+                            .withValues(alpha: 0.18),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        provider.status.accessibilityEnabled
+                            ? 'AUTO-TOGGLE ON'
+                            : 'ENABLE AUTO-TOGGLE',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                          color: provider.status.accessibilityEnabled
+                              ? const Color(0xFF34D399)
+                              : Colors.amber,
+                        ),
+                      ),
+                    ),
                   ),
                 ],
               ),
               const SizedBox(height: 6),
               const Text(
-                'Schedule a 12h AM/PM timer or say "now" to turn off radios immediately.',
+                'Type e.g. "turn off all radios" to execute immediately, or add a 12h AM/PM time to schedule.',
                 style: TextStyle(fontSize: 12, color: Colors.white70),
               ),
               const SizedBox(height: 12),
