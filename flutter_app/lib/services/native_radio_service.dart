@@ -83,4 +83,13 @@ class NativeRadioService {
       await _channel.invokeMethod('openInternetPanel');
     } catch (_) {}
   }
+
+  Future<void> setGeminiConfig({required String apiKey, required bool enabled}) async {
+    try {
+      await _channel.invokeMethod('setGeminiConfig', {
+        'apiKey': apiKey,
+        'enabled': enabled,
+      });
+    } catch (_) {}
+  }
 }

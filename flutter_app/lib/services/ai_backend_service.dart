@@ -8,12 +8,14 @@ class AiParsedScheduleResult {
     required this.explanation,
     required this.confidence,
     required this.source,
+    this.executeNow = false,
   });
 
   final RadioSchedule schedule;
   final String explanation;
   final double confidence;
   final String source;
+  final bool executeNow;
 }
 
 class AiInsightRecommendation {
@@ -62,9 +64,13 @@ class AiInsightsData {
 }
 
 class AiBackendService {
-  AiBackendService({this.baseUrl = 'http://10.0.2.2:8080'});
+  AiBackendService({
+    this.baseUrl = 'http://10.0.2.2:8080',
+    this.geminiApiKey = '',
+  });
 
   String baseUrl;
+  String geminiApiKey;
 
   Future<bool> checkHealth() async {
     try {
@@ -77,8 +83,44 @@ class AiBackendService {
     }
   }
 
+  Future<bool> testGeminiKey(String apiKey) async {
+    final trimmed = apiKey.trim();
+    if (trimmed.isEmpty) return false;
+    try {
+      final url = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=$trimmed',
+      );
+      final resp = await http
+          .post(
+            url,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'contents': [
+                {
+                  'parts': [
+                    {'text': 'Reply with OK'}
+                  ]
+                }
+              ],
+            }),
+          )
+          .timeout(const Duration(seconds: 6));
+      return resp.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<AiParsedScheduleResult> parseNaturalLanguageSchedule(String prompt) async {
     final now = DateTime.now();
+
+    // 1. Direct Gemini 3.5 Flash API call if user configured their API key
+    if (geminiApiKey.trim().isNotEmpty) {
+      final geminiRes = await _parseWithGemini35Flash(prompt, now);
+      if (geminiRes != null) return geminiRes;
+    }
+
+    // 2. FastAPI backend fallback
     try {
       final resp = await http
           .post(
@@ -120,6 +162,72 @@ class AiBackendService {
     return _parseOnDevice(prompt, now);
   }
 
+  Future<AiParsedScheduleResult?> _parseWithGemini35Flash(
+    String prompt,
+    DateTime now,
+  ) async {
+    try {
+      final url = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=${geminiApiKey.trim()}',
+      );
+      final systemPrompt =
+          'You are NetPulse AI Android radio automation planner. Current local time: ${now.hour}:${now.minute.toString().padLeft(2, '0')}. '
+          'Extract radio automation from the user command. Return strict JSON only with keys: '
+          'label (string), execute_now (boolean, true if user wants immediate execution like "now", "right now", "immediately"), '
+          'hour_12 (1..12), minute (0..59), period ("AM" or "PM"), '
+          'targets (non-empty array from: wifi, bluetooth, mobile_data, dnd, location, hotspot, nfc, airplane_mode), '
+          'action ("turn_off" or "turn_on"), repeat_daily (boolean), explanation (string).';
+
+      final resp = await http
+          .post(
+            url,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'contents': [
+                {
+                  'parts': [
+                    {'text': '$systemPrompt\nUser: $prompt'}
+                  ]
+                }
+              ],
+              'generationConfig': {'responseMimeType': 'application/json'},
+            }),
+          )
+          .timeout(const Duration(seconds: 7));
+
+      if (resp.statusCode == 200) {
+        final body = jsonDecode(resp.body) as Map<String, dynamic>;
+        final rawText =
+            body['candidates'][0]['content']['parts'][0]['text'] as String;
+        final parsed = jsonDecode(rawText) as Map<String, dynamic>;
+        final targets =
+            (parsed['targets'] as List<dynamic>?)?.map((e) => e.toString()).toList() ??
+                ['wifi', 'bluetooth', 'mobile_data'];
+        final executeNow = parsed['execute_now'] == true;
+        final schedule = RadioSchedule(
+          id: DateTime.now().millisecondsSinceEpoch.toString(),
+          label: parsed['label']?.toString() ?? 'Gemini 3.5 Flash Automation',
+          hour12: ((parsed['hour_12'] as num?)?.toInt() ?? 11).clamp(1, 12),
+          minute: ((parsed['minute'] as num?)?.toInt() ?? 0).clamp(0, 59),
+          period: parsed['period']?.toString().toUpperCase() == 'AM' ? 'AM' : 'PM',
+          targets: targets.isEmpty ? ['wifi', 'bluetooth', 'mobile_data'] : targets,
+          turnOn: parsed['action'] == 'turn_on',
+          repeatDaily: parsed['repeat_daily'] ?? false,
+          enabled: true,
+        );
+        return AiParsedScheduleResult(
+          schedule: schedule,
+          explanation: parsed['explanation']?.toString() ??
+              'Planned by Gemini 3.5 Flash.',
+          confidence: 0.99,
+          source: 'gemini-3.5-flash',
+          executeNow: executeNow,
+        );
+      }
+    } catch (_) {}
+    return null;
+  }
+
   AiParsedScheduleResult _parseOnDevice(String prompt, DateTime now) {
     final text = prompt.toLowerCase().trim();
     final targets = <String>[];
@@ -156,6 +264,10 @@ class AiBackendService {
 
     final turnOn = (text.contains('turn on') || text.contains('enable')) &&
         !(text.contains('turn off') || text.contains('disable'));
+
+    final executeNow = text.contains('right now') ||
+        text.contains('immediately') ||
+        RegExp(r'\bnow\b').hasMatch(text);
 
     int hour12 = 11;
     int minute = 0;
@@ -215,10 +327,12 @@ class AiBackendService {
     final prettyTargets = targets.map((t) => t.replaceAll('_', ' ').toUpperCase()).join(', ');
     return AiParsedScheduleResult(
       schedule: schedule,
-      explanation:
-          'On-Device AI scheduled ${turnOn ? "enable" : "shutoff"} for $prettyTargets at ${schedule.formattedTime12h}.',
-      confidence: timeFound ? 0.93 : 0.81,
+      explanation: executeNow
+          ? 'Immediate execution for $prettyTargets.'
+          : 'On-Device AI scheduled ${turnOn ? "enable" : "shutoff"} for $prettyTargets at ${schedule.formattedTime12h}.',
+      confidence: timeFound || executeNow ? 0.93 : 0.81,
       source: 'on-device-nlp',
+      executeNow: executeNow,
     );
   }
 
@@ -263,7 +377,6 @@ class AiBackendService {
       }
     } catch (_) {}
 
-    // On-device AI insights fallback
     double drainPerHr = 0;
     int active = 0;
     if (status.wifi) {

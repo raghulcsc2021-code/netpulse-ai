@@ -20,6 +20,8 @@ class _HomeScreenState extends State<HomeScreen> {
   DateTime _now = DateTime.now();
   final TextEditingController _aiPromptController = TextEditingController();
   final TextEditingController _backendUrlController = TextEditingController();
+  final TextEditingController _geminiKeyController = TextEditingController();
+  bool _obscureGeminiKey = true;
   AiParsedScheduleResult? _lastParsed;
 
   @override
@@ -31,6 +33,7 @@ class _HomeScreenState extends State<HomeScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final p = context.read<NetPulseProvider>();
       _backendUrlController.text = p.backendUrl;
+      _geminiKeyController.text = p.geminiApiKey;
     });
   }
 
@@ -39,6 +42,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _clockTimer.cancel();
     _aiPromptController.dispose();
     _backendUrlController.dispose();
+    _geminiKeyController.dispose();
     super.dispose();
   }
 
@@ -65,9 +69,27 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _runAiCommand(String prompt) async {
     if (prompt.trim().isEmpty) return;
+    final messenger = ScaffoldMessenger.of(context);
     final provider = context.read<NetPulseProvider>();
     final parsed = await provider.parseAndCreateAiSchedule(prompt);
     setState(() => _lastParsed = parsed);
+    if (parsed.executeNow) {
+      final res = await provider.executeTargetsNow(
+        parsed.schedule.targets,
+        turnOn: parsed.schedule.turnOn,
+      );
+      if (!mounted) return;
+      if (res.values.any((v) => v == 'needs_accessibility')) {
+        await _handleCutAllRadios(provider);
+      } else {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text('Gemini 3.5 Flash executed: ${parsed.explanation}'),
+            backgroundColor: const Color(0xFF059669),
+          ),
+        );
+      }
+    }
   }
 
   Future<void> _handleCutAllRadios(NetPulseProvider provider) async {
@@ -553,6 +575,140 @@ class _HomeScreenState extends State<HomeScreen> {
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
       children: [
         Container(
+          margin: const EdgeInsets.only(bottom: 14),
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: const Color(0xFF0E1628),
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(
+              color: provider.geminiApiKey.isNotEmpty
+                  ? const Color(0xFF10B981).withValues(alpha: 0.5)
+                  : const Color(0xFF06B6D4).withValues(alpha: 0.35),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.bolt_rounded, color: Color(0xFF22D3EE)),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Gemini 3.5 Flash Automation',
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: (provider.geminiApiKey.isNotEmpty
+                              ? const Color(0xFF10B981)
+                              : Colors.amber)
+                          .withValues(alpha: 0.18),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      provider.geminiApiKey.isNotEmpty ? 'KEY SET' : 'NO KEY',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        color: provider.geminiApiKey.isNotEmpty
+                            ? const Color(0xFF34D399)
+                            : Colors.amber,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Uses Gemini 3.5 Flash for natural-language radio commands and Android Accessibility UI-tree automation across OEM Quick Settings.',
+                style: TextStyle(fontSize: 12, color: Colors.white60),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _geminiKeyController,
+                obscureText: _obscureGeminiKey,
+                decoration: InputDecoration(
+                  labelText: 'Gemini 3.5 Flash API Key',
+                  hintText: 'AIza...',
+                  filled: true,
+                  fillColor: const Color(0xFF090F1D),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide.none,
+                  ),
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      _obscureGeminiKey ? Icons.visibility_off : Icons.visibility,
+                      size: 18,
+                    ),
+                    onPressed: () =>
+                        setState(() => _obscureGeminiKey = !_obscureGeminiKey),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Material(
+                color: Colors.transparent,
+                child: SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'Gemini 3.5 Flash UI-Tree Agent',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: const Text(
+                    'AI inspects Quick Settings nodes on custom OEMs',
+                    style: TextStyle(fontSize: 11, color: Colors.white54),
+                  ),
+                  value: provider.geminiAgentEnabled,
+                  activeTrackColor: const Color(0xFF06B6D4),
+                  onChanged: (v) => provider.saveGeminiSettings(
+                    apiKey: _geminiKeyController.text,
+                    agentEnabled: v,
+                  ),
+                ),
+              ),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFF06B6D4),
+                    foregroundColor: const Color(0xFF04101B),
+                  ),
+                  onPressed: () async {
+                    final messenger = ScaffoldMessenger.of(context);
+                    final ok = await provider.saveGeminiSettings(
+                      apiKey: _geminiKeyController.text,
+                      agentEnabled: provider.geminiAgentEnabled,
+                      verify: true,
+                    );
+                    if (mounted) {
+                      messenger.showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            ok
+                                ? 'Gemini 3.5 Flash API Key verified & saved!'
+                                : 'Saved key (verification failed — check key/network)',
+                          ),
+                          backgroundColor:
+                              ok ? const Color(0xFF059669) : const Color(0xFFB45309),
+                        ),
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.verified_rounded, size: 18),
+                  label: const Text(
+                    'Save & Verify Gemini 3.5 Flash Key',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             gradient: const LinearGradient(
@@ -569,14 +725,14 @@ class _HomeScreenState extends State<HomeScreen> {
                   Icon(Icons.auto_awesome_rounded, color: Color(0xFFA78BFA)),
                   SizedBox(width: 8),
                   Text(
-                    'AI Natural Language Scheduler',
+                    'AI Natural Language Automation',
                     style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
                   ),
                 ],
               ),
               const SizedBox(height: 6),
               const Text(
-                'Describe your timer in plain English (12h AM/PM or relative minutes).',
+                'Schedule a 12h AM/PM timer or say "now" to turn off radios immediately.',
                 style: TextStyle(fontSize: 12, color: Colors.white70),
               ),
               const SizedBox(height: 12),
@@ -598,6 +754,14 @@ class _HomeScreenState extends State<HomeScreen> {
                 spacing: 8,
                 runSpacing: 6,
                 children: [
+                  _PromptSuggestion(
+                    label: 'Cut all radios now',
+                    onTap: () {
+                      _aiPromptController.text =
+                          'Turn off Wi-Fi, Bluetooth and Mobile Data right now';
+                      _runAiCommand(_aiPromptController.text);
+                    },
+                  ),
                   _PromptSuggestion(
                     label: 'Sleep mode 11:30 PM',
                     onTap: () {

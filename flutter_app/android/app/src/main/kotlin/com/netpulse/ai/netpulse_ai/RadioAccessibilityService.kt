@@ -275,7 +275,17 @@ class RadioAccessibilityService : AccessibilityService() {
             else -> listOf(target)
         }
 
-        val node = findMatchingTileNode(root, keywords) ?: return
+        val node = findMatchingTileNode(root, keywords)
+        if (node == null) {
+            if (GeminiUiAgent.isEnabled(this)) {
+                GeminiUiAgent.decideClickAsync(this, root, listOf(target), turnOn) { aiNode ->
+                    if (aiNode != null) {
+                        handler.post { clickNodeOrParent(aiNode) }
+                    }
+                }
+            }
+            return
+        }
         val combined = collectSubtreeText(node).lowercase()
 
         val currentlyOn = combined.contains(" on") ||

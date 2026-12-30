@@ -94,6 +94,12 @@ class MainActivity : FlutterActivity() {
                     startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     result.success(true)
                 }
+                "setGeminiConfig" -> {
+                    val apiKey = call.argument<String>("apiKey") ?: ""
+                    val enabled = call.argument<Boolean>("enabled") ?: true
+                    GeminiUiAgent.saveConfig(this, apiKey, enabled)
+                    result.success(true)
+                }
                 else -> result.notImplemented()
             }
         }

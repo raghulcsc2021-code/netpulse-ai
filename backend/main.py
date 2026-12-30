@@ -279,7 +279,7 @@ async def parse_schedule(req: ParseScheduleRequest) -> ParseScheduleResponse:
                 "period ('AM' or 'PM'), targets (array from wifi, bluetooth, mobile_data, dnd, location, hotspot, nfc, airplane_mode), "
                 "action ('turn_off' or 'turn_on'), repeat_daily (boolean), explanation (string)."
             )
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_API_KEY}"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key={GEMINI_API_KEY}"
             async with httpx.AsyncClient(timeout=8.0) as client:
                 resp = await client.post(
                     url,
@@ -300,8 +300,8 @@ async def parse_schedule(req: ParseScheduleRequest) -> ParseScheduleResponse:
                     action="turn_on" if parsed.get("action") == "turn_on" else "turn_off",
                     repeat_daily=bool(parsed.get("repeat_daily", True)),
                     confidence=0.98,
-                    explanation=str(parsed.get("explanation", "Parsed with Gemini AI.")),
-                    source="gemini-2.0-flash",
+                    explanation=str(parsed.get("explanation", "Parsed with Gemini 3.5 Flash.")),
+                    source="gemini-3.5-flash",
                 )
         except Exception:
             pass

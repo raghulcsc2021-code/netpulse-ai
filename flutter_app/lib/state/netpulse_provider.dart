@@ -23,11 +23,18 @@ class NetPulseProvider extends ChangeNotifier {
   bool isBusy = false;
   String deviceId = 'android-device-1';
   String backendUrl = 'http://10.0.2.2:8080';
+  String geminiApiKey = '';
+  bool geminiAgentEnabled = true;
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
     backendUrl = prefs.getString('backend_url') ?? 'http://10.0.2.2:8080';
     _ai.baseUrl = backendUrl;
+    geminiApiKey = prefs.getString('gemini_api_key') ?? '';
+    geminiAgentEnabled = prefs.getBool('gemini_agent_enabled') ?? true;
+    _ai.geminiApiKey = geminiApiKey;
+    await _native.setGeminiConfig(apiKey: geminiApiKey, enabled: geminiAgentEnabled);
+
     deviceId = prefs.getString('device_id') ??
         'np-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
     await prefs.setString('device_id', deviceId);
@@ -61,6 +68,47 @@ class NetPulseProvider extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('backend_url', backendUrl);
     await refreshAll();
+  }
+
+  Future<bool> saveGeminiSettings({
+    required String apiKey,
+    required bool agentEnabled,
+    bool verify = false,
+  }) async {
+    geminiApiKey = apiKey.trim();
+    geminiAgentEnabled = agentEnabled;
+    _ai.geminiApiKey = geminiApiKey;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('gemini_api_key', geminiApiKey);
+    await prefs.setBool('gemini_agent_enabled', geminiAgentEnabled);
+    await _native.setGeminiConfig(apiKey: geminiApiKey, enabled: geminiAgentEnabled);
+    notifyListeners();
+    if (verify && geminiApiKey.isNotEmpty) {
+      return _ai.testGeminiKey(geminiApiKey);
+    }
+    return geminiApiKey.isNotEmpty;
+  }
+
+  Future<Map<String, String>> executeTargetsNow(
+    List<String> targets, {
+    bool turnOn = false,
+  }) async {
+    isBusy = true;
+    notifyListeners();
+    final res = await _native.executeTargets(
+      targets,
+      turnOn: turnOn,
+      allowSettingsFallback: false,
+    );
+    await _addLog(
+      'Gemini 3.5 Flash executed (${turnOn ? "ON" : "OFF"}): ${targets.join(", ")}',
+    );
+    final usedAccessibility = res.values.any((v) => v == 'queued_accessibility');
+    await Future.delayed(Duration(milliseconds: usedAccessibility ? 2800 : 350));
+    await refreshAll();
+    isBusy = false;
+    notifyListeners();
+    return res;
   }
 
   Future<Map<String, String>> toggleRadioNow(String targetId, {required bool turnOn}) async {

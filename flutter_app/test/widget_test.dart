@@ -57,6 +57,9 @@ class FakeNativeRadioService extends NativeRadioService {
 
   @override
   Future<void> requestRuntimePermissions() async {}
+
+  @override
+  Future<void> setGeminiConfig({required String apiKey, required bool enabled}) async {}
 }
 
 void main() {
@@ -138,7 +141,7 @@ void main() {
       nativeService: fakeNative,
       aiService: AiBackendService(baseUrl: 'http://127.0.0.1:59999'),
     );
-    await provider.init();
+    await tester.runAsync(() => provider.init());
 
     await tester.pumpWidget(
       ChangeNotifierProvider<NetPulseProvider>.value(
@@ -146,11 +149,11 @@ void main() {
         child: const MaterialApp(home: HomeScreen()),
       ),
     );
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 200));
 
     await tester.tap(find.text('Cut All Radios Now'));
     await tester.pump(const Duration(milliseconds: 500));
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.text('Enable 1-Tap Direct Shutoff'), findsOneWidget);
     expect(find.text('Enable Auto-Toggle'), findsOneWidget);
