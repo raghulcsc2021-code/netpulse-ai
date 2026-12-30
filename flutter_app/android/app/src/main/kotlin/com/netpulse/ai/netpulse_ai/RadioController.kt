@@ -23,7 +23,6 @@ import android.provider.Settings
 import android.telephony.TelephonyManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import rikka.shizuku.Shizuku
 import java.util.Calendar
 
 object RadioController {
@@ -112,50 +111,13 @@ object RadioController {
         )
     }
 
-    fun isShizukuAvailable(): Boolean {
-        return try {
-            Shizuku.pingBinder()
-        } catch (_: Throwable) {
-            false
-        }
-    }
+    fun isShizukuAvailable(): Boolean = false
 
-    fun isShizukuGranted(): Boolean {
-        return try {
-            Shizuku.pingBinder() &&
-                Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
-        } catch (_: Throwable) {
-            false
-        }
-    }
+    fun isShizukuGranted(): Boolean = false
 
-    fun requestShizukuPermission() {
-        try {
-            if (Shizuku.pingBinder() &&
-                Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED
-            ) {
-                Shizuku.requestPermission(1002)
-            }
-        } catch (_: Throwable) {
-        }
-    }
+    fun requestShizukuPermission() {}
 
-    private fun runShizukuCommand(cmd: String): Boolean {
-        if (!isShizukuGranted()) return false
-        return try {
-            val method = Shizuku::class.java.getDeclaredMethod(
-                "newProcess",
-                Array<String>::class.java,
-                Array<String>::class.java,
-                String::class.java
-            )
-            method.isAccessible = true
-            val proc = method.invoke(null, arrayOf("sh", "-c", cmd), null, null) as Process
-            proc.waitFor() == 0
-        } catch (_: Throwable) {
-            false
-        }
-    }
+    private fun runShizukuCommand(cmd: String): Boolean = false
 
     @SuppressLint("MissingPermission")
     private fun isMobileDataEnabled(context: Context): Boolean {
