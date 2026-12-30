@@ -1,0 +1,453 @@
+package com.netpulse.ai.netpulse_ai
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.AlarmManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
+import android.nfc.NfcAdapter
+import android.os.BatteryManager
+import android.os.Build
+import android.provider.Settings
+import android.telephony.TelephonyManager
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import java.util.Calendar
+
+object RadioController {
+    const val CHANNEL_ID = "netpulse_radio_execution"
+    const val PREFS_NAME = "netpulse_native_prefs"
+
+    fun getDeviceStatus(context: Context): Map<String, Any> {
+        val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val wifiOn = wifiManager?.isWifiEnabled ?: false
+
+        val btManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val btAdapter: BluetoothAdapter? = btManager?.adapter
+        val btOn = try {
+            btAdapter?.isEnabled ?: false
+        } catch (_: SecurityException) {
+            false
+        }
+
+        val mobileDataOn = isMobileDataEnabled(context)
+
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        val dndOn = nm != null && nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+        val dndGranted = nm?.isNotificationPolicyAccessGranted ?: false
+
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val locationOn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            lm?.isLocationEnabled ?: false
+        } else {
+            true
+        }
+
+        val nfcAdapter = NfcAdapter.getDefaultAdapter(context)
+        val nfcOn = nfcAdapter?.isEnabled ?: false
+
+        val airplaneOn = Settings.Global.getInt(
+            context.contentResolver,
+            Settings.Global.AIRPLANE_MODE_ON,
+            0
+        ) != 0
+
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        val batteryLevel = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: 80
+
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        val exactAlarmGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            alarmManager?.canScheduleExactAlarms() ?: false
+        } else {
+            true
+        }
+
+        val btPermGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+
+        val notifPermGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+
+        return mapOf(
+            "wifi" to wifiOn,
+            "bluetooth" to btOn,
+            "mobile_data" to mobileDataOn,
+            "dnd" to dndOn,
+            "location" to locationOn,
+            "nfc" to nfcOn,
+            "airplane_mode" to airplaneOn,
+            "hotspot" to false,
+            "battery_level" to batteryLevel,
+            "android_sdk" to Build.VERSION.SDK_INT,
+            "android_release" to Build.VERSION.RELEASE,
+            "accessibility_enabled" to (RadioAccessibilityService.instance != null),
+            "exact_alarm_granted" to exactAlarmGranted,
+            "dnd_policy_granted" to dndGranted,
+            "bluetooth_permission_granted" to btPermGranted,
+            "notification_permission_granted" to notifPermGranted,
+            "root_available" to isRootAvailable()
+        )
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun isMobileDataEnabled(context: Context): Boolean {
+        try {
+            val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && tm != null) {
+                return tm.isDataEnabled
+            }
+        } catch (_: Exception) {
+        }
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val net = cm?.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+    }
+
+    private fun isRootAvailable(): Boolean {
+        val paths = arrayOf("/system/bin/su", "/system/xbin/su", "/sbin/su", "/su/bin/su")
+        return paths.any { java.io.File(it).exists() }
+    }
+
+    private fun runSuCommand(cmd: String): Boolean {
+        return try {
+            val proc = Runtime.getRuntime().exec(arrayOf("su", "-c", cmd))
+            proc.waitFor() == 0
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun executeTargets(
+        context: Context,
+        targets: List<String>,
+        turnOn: Boolean,
+        fromBackground: Boolean = false
+    ): Map<String, String> {
+        val results = mutableMapOf<String, String>()
+        val accessibilityTargets = mutableListOf<String>()
+
+        for (target in targets) {
+            when (target) {
+                "dnd" -> {
+                    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    if (nm != null && nm.isNotificationPolicyAccessGranted) {
+                        // For DND: "turn_off" radio schedule means enable DND (silence) or disable?
+                        // If user schedules "turn_off" on DND chip, we disable DND; if "turn_on", enable DND.
+                        nm.setInterruptionFilter(
+                            if (turnOn) NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                            else NotificationManager.INTERRUPTION_FILTER_ALL
+                        )
+                        results[target] = "toggled_native"
+                    } else {
+                        results[target] = "needs_dnd_permission"
+                        if (!fromBackground) {
+                            openIntentSafe(context, Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                        }
+                    }
+                }
+                "bluetooth" -> {
+                    var done = false
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                        try {
+                            val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+                            val adapter = bm?.adapter
+                            if (adapter != null) {
+                                @Suppress("DEPRECATION")
+                                done = if (turnOn) adapter.enable() else adapter.disable()
+                            }
+                        } catch (_: SecurityException) {
+                        }
+                    }
+                    if (!done && isRootAvailable()) {
+                        done = runSuCommand("svc bluetooth ${if (turnOn) "enable" else "disable"}")
+                    }
+                    if (done) {
+                        results[target] = "toggled_native"
+                    } else if (RadioAccessibilityService.instance != null) {
+                        accessibilityTargets.add(target)
+                        results[target] = "queued_accessibility"
+                    } else {
+                        results[target] = "opened_settings_panel"
+                        if (!fromBackground) {
+                            openIntentSafe(context, Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                        }
+                    }
+                }
+                "wifi" -> {
+                    var done = false
+                    if (isRootAvailable()) {
+                        done = runSuCommand("svc wifi ${if (turnOn) "enable" else "disable"}")
+                    }
+                    if (done) {
+                        results[target] = "toggled_root"
+                    } else if (RadioAccessibilityService.instance != null) {
+                        accessibilityTargets.add(target)
+                        results[target] = "queued_accessibility"
+                    } else {
+                        results[target] = "opened_settings_panel"
+                        if (!fromBackground) {
+                            val panelIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                Intent(Settings.Panel.ACTION_WIFI)
+                            } else {
+                                Intent(Settings.ACTION_WIFI_SETTINGS)
+                            }
+                            openIntentSafe(context, panelIntent)
+                        }
+                    }
+                }
+                "mobile_data" -> {
+                    var done = false
+                    if (isRootAvailable()) {
+                        done = runSuCommand("svc data ${if (turnOn) "enable" else "disable"}")
+                    }
+                    if (done) {
+                        results[target] = "toggled_root"
+                    } else if (RadioAccessibilityService.instance != null) {
+                        accessibilityTargets.add(target)
+                        results[target] = "queued_accessibility"
+                    } else {
+                        results[target] = "opened_settings_panel"
+                        if (!fromBackground) {
+                            val panelIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+                            } else {
+                                Intent(Settings.ACTION_DATA_ROAMING_SETTINGS)
+                            }
+                            openIntentSafe(context, panelIntent)
+                        }
+                    }
+                }
+                "location" -> {
+                    if (RadioAccessibilityService.instance != null) {
+                        accessibilityTargets.add(target)
+                        results[target] = "queued_accessibility"
+                    } else {
+                        results[target] = "opened_settings_panel"
+                        if (!fromBackground) {
+                            openIntentSafe(context, Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                        }
+                    }
+                }
+                "nfc" -> {
+                    var done = false
+                    if (isRootAvailable()) {
+                        done = runSuCommand("svc nfc ${if (turnOn) "enable" else "disable"}")
+                    }
+                    if (done) {
+                        results[target] = "toggled_root"
+                    } else if (RadioAccessibilityService.instance != null) {
+                        accessibilityTargets.add(target)
+                        results[target] = "queued_accessibility"
+                    } else {
+                        results[target] = "opened_settings_panel"
+                        if (!fromBackground) {
+                            openIntentSafe(context, Intent(Settings.ACTION_NFC_SETTINGS))
+                        }
+                    }
+                }
+                "airplane_mode" -> {
+                    if (RadioAccessibilityService.instance != null) {
+                        accessibilityTargets.add(target)
+                        results[target] = "queued_accessibility"
+                    } else {
+                        results[target] = "opened_settings_panel"
+                        if (!fromBackground) {
+                            openIntentSafe(context, Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS))
+                        }
+                    }
+                }
+                "hotspot" -> {
+                    if (RadioAccessibilityService.instance != null) {
+                        accessibilityTargets.add(target)
+                        results[target] = "queued_accessibility"
+                    } else {
+                        results[target] = "opened_settings_panel"
+                        if (!fromBackground) {
+                            openIntentSafe(context, Intent(Settings.ACTION_WIRELESS_SETTINGS))
+                        }
+                    }
+                }
+                "ringer_mute" -> {
+                    val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    try {
+                        am?.ringerMode = if (turnOn) AudioManager.RINGER_MODE_NORMAL else AudioManager.RINGER_MODE_SILENT
+                        results[target] = "toggled_native"
+                    } catch (_: SecurityException) {
+                        results[target] = "needs_dnd_permission"
+                    }
+                }
+            }
+        }
+
+        if (accessibilityTargets.isNotEmpty()) {
+            RadioAccessibilityService.instance?.enqueueToggles(accessibilityTargets, turnOn)
+        }
+
+        if (fromBackground) {
+            val pendingManual = results.filterValues { it == "opened_settings_panel" || it == "needs_dnd_permission" }.keys
+            if (pendingManual.isNotEmpty()) {
+                postActionNotification(context, pendingManual.toList(), turnOn)
+            } else {
+                postCompletedNotification(context, targets, turnOn)
+            }
+        }
+
+        return results
+    }
+
+    private fun openIntentSafe(context: Context, intent: Intent) {
+        try {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun ensureNotificationChannel(context: Context) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "NetPulse AI Radio Timers",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Notifications for scheduled 12h AM/PM radio shutoffs"
+        }
+        nm.createNotificationChannel(channel)
+    }
+
+    private fun postCompletedNotification(context: Context, targets: List<String>, turnOn: Boolean) {
+        ensureNotificationChannel(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val actionWord = if (turnOn) "enabled" else "turned off"
+        val summary = targets.joinToString(", ") { it.replace("_", " ").uppercase() }
+        val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle("NetPulse AI Timer Executed")
+            .setContentText("Automatically $actionWord: $summary")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .build()
+        nm.notify(System.currentTimeMillis().toInt(), notif)
+    }
+
+    private fun postActionNotification(context: Context, targets: List<String>, turnOn: Boolean) {
+        ensureNotificationChannel(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val panelIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+        } else {
+            Intent(Settings.ACTION_WIRELESS_SETTINGS)
+        }.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            2025,
+            panelIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val summary = targets.joinToString(", ") { it.replace("_", " ").uppercase() }
+        val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle("NetPulse Timer: Tap to ${if (turnOn) "Enable" else "Turn Off"}")
+            .setContentText("$summary (Enable NetPulse Accessibility for 100% auto mode)")
+            .setContentIntent(pi)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .build()
+        nm.notify(2025, notif)
+    }
+
+    fun scheduleExact12hAlarm(
+        context: Context,
+        scheduleId: String,
+        hour12: Int,
+        minute: Int,
+        period: String,
+        targets: List<String>,
+        turnOn: Boolean,
+        repeatDaily: Boolean
+    ): Long {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val hour24 = when {
+            period.equals("AM", ignoreCase = true) && hour12 == 12 -> 0
+            period.equals("PM", ignoreCase = true) && hour12 != 12 -> hour12 + 12
+            else -> hour12
+        }
+
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, hour24)
+            set(Calendar.MINUTE, minute)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            if (timeInMillis <= System.currentTimeMillis()) {
+                add(Calendar.DAY_OF_YEAR, 1)
+            }
+        }
+
+        val intent = Intent(context, RadioAlarmReceiver::class.java).apply {
+            action = "com.netpulse.ai.ACTION_EXECUTE_RADIO_SCHEDULE"
+            putExtra("schedule_id", scheduleId)
+            putStringArrayListExtra("targets", ArrayList(targets))
+            putExtra("turn_on", turnOn)
+            putExtra("repeat_daily", repeatDaily)
+            putExtra("hour_12", hour12)
+            putExtra("minute", minute)
+            putExtra("period", period)
+        }
+
+        val requestCode = scheduleId.hashCode()
+        val pi = PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            alarmManager.canScheduleExactAlarms()
+        } else {
+            true
+        }
+
+        if (canExact) {
+            alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+        } else {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pi)
+        }
+        return cal.timeInMillis
+    }
+
+    fun cancelAlarm(context: Context, scheduleId: String) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val intent = Intent(context, RadioAlarmReceiver::class.java).apply {
+            action = "com.netpulse.ai.ACTION_EXECUTE_RADIO_SCHEDULE"
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            scheduleId.hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        alarmManager.cancel(pi)
+    }
+}

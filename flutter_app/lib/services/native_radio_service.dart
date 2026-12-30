@@ -1,0 +1,81 @@
+import 'package:flutter/services.dart';
+import '../models/radio_schedule.dart';
+
+class NativeRadioService {
+  static const MethodChannel _channel = MethodChannel('com.netpulse.ai/radio');
+
+  Future<DeviceRadioStatus> getDeviceStatus() async {
+    try {
+      final res = await _channel.invokeMapMethod<dynamic, dynamic>('getDeviceStatus');
+      if (res != null) {
+        return DeviceRadioStatus.fromMap(res);
+      }
+    } catch (_) {
+      // Fallback for non-Android / unit tests
+    }
+    return const DeviceRadioStatus();
+  }
+
+  Future<Map<String, String>> executeTargets(List<String> targets, {bool turnOn = false}) async {
+    try {
+      final res = await _channel.invokeMapMethod<dynamic, dynamic>('executeTargets', {
+        'targets': targets,
+        'turnOn': turnOn,
+      });
+      if (res != null) {
+        return res.map((k, v) => MapEntry(k.toString(), v.toString()));
+      }
+    } catch (_) {}
+    return {for (final t in targets) t: 'simulated'};
+  }
+
+  Future<void> scheduleExact12hAlarm(RadioSchedule schedule) async {
+    try {
+      await _channel.invokeMethod('scheduleExact12hAlarm', {
+        'id': schedule.id,
+        'hour12': schedule.hour12,
+        'minute': schedule.minute,
+        'period': schedule.period,
+        'targets': schedule.targets,
+        'turnOn': schedule.turnOn,
+        'repeatDaily': schedule.repeatDaily,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> cancelAlarm(String id) async {
+    try {
+      await _channel.invokeMethod('cancelAlarm', {'id': id});
+    } catch (_) {}
+  }
+
+  Future<void> requestRuntimePermissions() async {
+    try {
+      await _channel.invokeMethod('requestRuntimePermissions');
+    } catch (_) {}
+  }
+
+  Future<void> openAccessibilitySettings() async {
+    try {
+      await _channel.invokeMethod('openAccessibilitySettings');
+    } catch (_) {}
+  }
+
+  Future<void> openExactAlarmSettings() async {
+    try {
+      await _channel.invokeMethod('openExactAlarmSettings');
+    } catch (_) {}
+  }
+
+  Future<void> openDndSettings() async {
+    try {
+      await _channel.invokeMethod('openDndSettings');
+    } catch (_) {}
+  }
+
+  Future<void> openInternetPanel() async {
+    try {
+      await _channel.invokeMethod('openInternetPanel');
+    } catch (_) {}
+  }
+}

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_description">Allows NetPulse AI to automatically toggle Wi-Fi, Bluetooth, and Mobile Data in the background when your 12-hour AM/PM timer fires on Android 10–17.</string>
+</resources>

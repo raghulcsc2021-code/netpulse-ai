@@ -1,0 +1,154 @@
+import 'dart:convert';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../models/radio_schedule.dart';
+import '../services/ai_backend_service.dart';
+import '../services/native_radio_service.dart';
+
+class NetPulseProvider extends ChangeNotifier {
+  NetPulseProvider({
+    NativeRadioService? nativeService,
+    AiBackendService? aiService,
+  })  : _native = nativeService ?? NativeRadioService(),
+        _ai = aiService ?? AiBackendService();
+
+  final NativeRadioService _native;
+  final AiBackendService _ai;
+
+  DeviceRadioStatus status = const DeviceRadioStatus();
+  List<RadioSchedule> schedules = [];
+  List<String> activityLogs = [];
+  AiInsightsData? insights;
+  bool backendOnline = false;
+  bool isBusy = false;
+  String deviceId = 'android-device-1';
+  String backendUrl = 'http://10.0.2.2:8080';
+
+  Future<void> init() async {
+    final prefs = await SharedPreferences.getInstance();
+    backendUrl = prefs.getString('backend_url') ?? 'http://10.0.2.2:8080';
+    _ai.baseUrl = backendUrl;
+    deviceId = prefs.getString('device_id') ??
+        'np-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
+    await prefs.setString('device_id', deviceId);
+
+    final rawSchedules = prefs.getString('schedules_json');
+    if (rawSchedules != null) {
+      final list = jsonDecode(rawSchedules) as List<dynamic>;
+      schedules = list.map((e) => RadioSchedule.fromJson(e as Map<String, dynamic>)).toList();
+    }
+
+    activityLogs = prefs.getStringList('activity_logs') ?? [];
+    await refreshAll();
+  }
+
+  Future<void> refreshAll() async {
+    status = await _native.getDeviceStatus();
+    backendOnline = await _ai.checkHealth();
+    insights = await _ai.fetchInsights(status, schedulesCount: schedules.length);
+    notifyListeners();
+  }
+
+  Future<void> updateBackendUrl(String url) async {
+    backendUrl = url.trim().replaceAll(RegExp(r'/+$'), '');
+    _ai.baseUrl = backendUrl;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('backend_url', backendUrl);
+    await refreshAll();
+  }
+
+  Future<Map<String, String>> toggleRadioNow(String targetId, {required bool turnOn}) async {
+    isBusy = true;
+    notifyListeners();
+    final res = await _native.executeTargets([targetId], turnOn: turnOn);
+    await _addLog(
+      '${turnOn ? "Enabled" : "Turned off"} ${targetId.replaceAll("_", " ").toUpperCase()} (${res[targetId] ?? "done"})',
+    );
+    await Future.delayed(const Duration(milliseconds: 350));
+    await refreshAll();
+    isBusy = false;
+    notifyListeners();
+    return res;
+  }
+
+  Future<Map<String, String>> killAllRadiosNow() async {
+    isBusy = true;
+    notifyListeners();
+    final targets = ['wifi', 'bluetooth', 'mobile_data', 'dnd'];
+    final res = await _native.executeTargets(targets, turnOn: false);
+    await _addLog('Sleep Shield executed: Wi-Fi, Bluetooth, Mobile Data');
+    await Future.delayed(const Duration(milliseconds: 450));
+    await refreshAll();
+    isBusy = false;
+    notifyListeners();
+    return res;
+  }
+
+  Future<void> addOrUpdateSchedule(RadioSchedule schedule) async {
+    final idx = schedules.indexWhere((s) => s.id == schedule.id);
+    if (idx >= 0) {
+      schedules[idx] = schedule;
+    } else {
+      schedules.insert(0, schedule);
+    }
+    if (schedule.enabled) {
+      await _native.scheduleExact12hAlarm(schedule);
+    } else {
+      await _native.cancelAlarm(schedule.id);
+    }
+    await _persistSchedules();
+    await _ai.syncSchedule(deviceId, schedule);
+    await _addLog(
+      'Scheduled "${schedule.label}" at ${schedule.formattedTime12h} (${schedule.targets.join(", ")})',
+    );
+    await refreshAll();
+  }
+
+  Future<void> toggleScheduleEnabled(RadioSchedule schedule, bool enabled) async {
+    await addOrUpdateSchedule(schedule.copyWith(enabled: enabled));
+  }
+
+  Future<void> deleteSchedule(String id) async {
+    schedules.removeWhere((s) => s.id == id);
+    await _native.cancelAlarm(id);
+    await _persistSchedules();
+    await _ai.deleteScheduleRemote(deviceId, id);
+    await refreshAll();
+  }
+
+  Future<AiParsedScheduleResult> parseAndCreateAiSchedule(String prompt) async {
+    isBusy = true;
+    notifyListeners();
+    final parsed = await _ai.parseNaturalLanguageSchedule(prompt);
+    isBusy = false;
+    notifyListeners();
+    return parsed;
+  }
+
+  Future<void> requestRuntimePermissions() => _native.requestRuntimePermissions();
+  Future<void> openAccessibilitySettings() => _native.openAccessibilitySettings();
+  Future<void> openExactAlarmSettings() => _native.openExactAlarmSettings();
+  Future<void> openDndSettings() => _native.openDndSettings();
+  Future<void> openInternetPanel() => _native.openInternetPanel();
+
+  Future<void> _persistSchedules() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      'schedules_json',
+      jsonEncode(schedules.map((s) => s.toJson()).toList()),
+    );
+  }
+
+  Future<void> _addLog(String message) async {
+    final now = TimeOfDay.now();
+    final h12 = now.hourOfPeriod == 0 ? 12 : now.hourOfPeriod;
+    final m = now.minute.toString().padLeft(2, '0');
+    final p = now.period == DayPeriod.am ? 'AM' : 'PM';
+    activityLogs.insert(0, '[$h12:$m $p] $message');
+    if (activityLogs.length > 25) {
+      activityLogs = activityLogs.sublist(0, 25);
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('activity_logs', activityLogs);
+  }
+}

@@ -1,0 +1,334 @@
+import 'dart:convert';
+import 'package:http/http.dart' as http;
+import '../models/radio_schedule.dart';
+
+class AiParsedScheduleResult {
+  AiParsedScheduleResult({
+    required this.schedule,
+    required this.explanation,
+    required this.confidence,
+    required this.source,
+  });
+
+  final RadioSchedule schedule;
+  final String explanation;
+  final double confidence;
+  final String source;
+}
+
+class AiInsightRecommendation {
+  AiInsightRecommendation({
+    required this.title,
+    required this.subtitle,
+    required this.suggestedTime12h,
+    required this.targets,
+    required this.priority,
+  });
+
+  final String title;
+  final String subtitle;
+  final String suggestedTime12h;
+  final List<String> targets;
+  final String priority;
+
+  factory AiInsightRecommendation.fromJson(Map<String, dynamic> json) {
+    return AiInsightRecommendation(
+      title: json['title']?.toString() ?? 'Smart Routine',
+      subtitle: json['subtitle']?.toString() ?? '',
+      suggestedTime12h: json['suggested_time_12h']?.toString() ?? '11:00 PM',
+      targets: (json['targets'] as List<dynamic>?)?.map((e) => e.toString()).toList() ??
+          ['wifi', 'bluetooth'],
+      priority: json['priority']?.toString() ?? 'medium',
+    );
+  }
+}
+
+class AiInsightsData {
+  AiInsightsData({
+    required this.efficiencyScore,
+    required this.estimatedOvernightMahDrain,
+    required this.estimatedBatteryPctSaved,
+    required this.aiSummary,
+    required this.recommendations,
+    required this.fromCloud,
+  });
+
+  final int efficiencyScore;
+  final double estimatedOvernightMahDrain;
+  final double estimatedBatteryPctSaved;
+  final String aiSummary;
+  final List<AiInsightRecommendation> recommendations;
+  final bool fromCloud;
+}
+
+class AiBackendService {
+  AiBackendService({this.baseUrl = 'http://10.0.2.2:8080'});
+
+  String baseUrl;
+
+  Future<bool> checkHealth() async {
+    try {
+      final resp = await http
+          .get(Uri.parse('$baseUrl/health'))
+          .timeout(const Duration(seconds: 3));
+      return resp.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<AiParsedScheduleResult> parseNaturalLanguageSchedule(String prompt) async {
+    final now = DateTime.now();
+    try {
+      final resp = await http
+          .post(
+            Uri.parse('$baseUrl/api/ai/parse-schedule'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'prompt': prompt,
+              'current_hour_24': now.hour,
+              'current_minute': now.minute,
+            }),
+          )
+          .timeout(const Duration(seconds: 4));
+
+      if (resp.statusCode == 200) {
+        final data = jsonDecode(resp.body) as Map<String, dynamic>;
+        final schedule = RadioSchedule(
+          id: DateTime.now().millisecondsSinceEpoch.toString(),
+          label: data['label']?.toString() ?? 'AI Schedule',
+          hour12: (data['hour_12'] as num?)?.toInt() ?? 11,
+          minute: (data['minute'] as num?)?.toInt() ?? 0,
+          period: data['period']?.toString().toUpperCase() == 'AM' ? 'AM' : 'PM',
+          targets: (data['targets'] as List<dynamic>?)?.map((e) => e.toString()).toList() ??
+              ['wifi', 'bluetooth'],
+          turnOn: data['action'] == 'turn_on',
+          repeatDaily: data['repeat_daily'] ?? true,
+          enabled: true,
+        );
+        return AiParsedScheduleResult(
+          schedule: schedule,
+          explanation: data['explanation']?.toString() ?? 'Parsed via NetPulse Cloud AI.',
+          confidence: (data['confidence'] as num?)?.toDouble() ?? 0.94,
+          source: data['source']?.toString() ?? 'cloud-ai',
+        );
+      }
+    } catch (_) {
+      // Fall back seamlessly to on-device NLP engine
+    }
+
+    return _parseOnDevice(prompt, now);
+  }
+
+  AiParsedScheduleResult _parseOnDevice(String prompt, DateTime now) {
+    final text = prompt.toLowerCase().trim();
+    final targets = <String>[];
+
+    const keywords = {
+      'wifi': ['wifi', 'wi-fi', 'wireless', 'wlan'],
+      'bluetooth': ['bluetooth', 'bt', 'ble', 'earbuds'],
+      'mobile_data': ['mobile data', 'cellular', '5g', '4g', 'lte', 'data'],
+      'dnd': ['dnd', 'do not disturb', 'silent', 'mute', 'focus'],
+      'location': ['location', 'gps'],
+      'hotspot': ['hotspot', 'tether'],
+      'nfc': ['nfc'],
+      'airplane_mode': ['airplane', 'flight mode'],
+    };
+
+    keywords.forEach((key, kws) {
+      if (kws.any((k) => text.contains(k))) {
+        targets.add(key);
+      }
+    });
+
+    if (text.contains('sleep') ||
+        text.contains('bed') ||
+        text.contains('night') ||
+        text.contains('all radios') ||
+        text.contains('everything')) {
+      for (final t in ['wifi', 'bluetooth', 'mobile_data', 'dnd']) {
+        if (!targets.contains(t)) targets.add(t);
+      }
+    }
+    if (targets.isEmpty) {
+      targets.addAll(['wifi', 'bluetooth', 'mobile_data']);
+    }
+
+    final turnOn = (text.contains('turn on') || text.contains('enable')) &&
+        !(text.contains('turn off') || text.contains('disable'));
+
+    int hour12 = 11;
+    int minute = 0;
+    String period = 'PM';
+    bool timeFound = false;
+
+    final relMatch =
+        RegExp(r'(?:in|after)\s+(\d+)\s*(hours?|hrs?|h|minutes?|mins?|m)').firstMatch(text);
+    if (relMatch != null) {
+      final val = int.tryParse(relMatch.group(1) ?? '30') ?? 30;
+      final unit = relMatch.group(2) ?? 'm';
+      final dt = now.add(unit.startsWith('h') ? Duration(hours: val) : Duration(minutes: val));
+      period = dt.hour < 12 ? 'AM' : 'PM';
+      hour12 = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
+      minute = dt.minute;
+      timeFound = true;
+    }
+
+    if (!timeFound) {
+      final m12 = RegExp(r'\b(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*(am|pm)\b').firstMatch(text);
+      if (m12 != null) {
+        hour12 = int.parse(m12.group(1)!);
+        minute = int.tryParse(m12.group(2) ?? '0') ?? 0;
+        period = m12.group(3)!.toUpperCase();
+        timeFound = true;
+      }
+    }
+
+    if (!timeFound) {
+      final dt = now.add(const Duration(minutes: 30));
+      period = dt.hour < 12 ? 'AM' : 'PM';
+      hour12 = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
+      minute = dt.minute;
+    }
+
+    final repeatDaily = text.contains('every') ||
+        text.contains('daily') ||
+        text.contains('night') ||
+        text.contains('routine');
+
+    final schedule = RadioSchedule(
+      id: DateTime.now().millisecondsSinceEpoch.toString(),
+      label: text.contains('sleep') || text.contains('bed')
+          ? 'AI Sleep Guard'
+          : text.contains('focus')
+              ? 'AI Focus Shield'
+              : 'AI Smart Timer',
+      hour12: hour12,
+      minute: minute,
+      period: period,
+      targets: targets,
+      turnOn: turnOn,
+      repeatDaily: repeatDaily,
+      enabled: true,
+    );
+
+    final prettyTargets = targets.map((t) => t.replaceAll('_', ' ').toUpperCase()).join(', ');
+    return AiParsedScheduleResult(
+      schedule: schedule,
+      explanation:
+          'On-Device AI scheduled ${turnOn ? "enable" : "shutoff"} for $prettyTargets at ${schedule.formattedTime12h}.',
+      confidence: timeFound ? 0.93 : 0.81,
+      source: 'on-device-nlp',
+    );
+  }
+
+  Future<AiInsightsData> fetchInsights(
+    DeviceRadioStatus status, {
+    required int schedulesCount,
+  }) async {
+    final now = DateTime.now();
+    try {
+      final resp = await http
+          .post(
+            Uri.parse('$baseUrl/api/ai/insights'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'battery_level': status.batteryLevel,
+              'wifi_on': status.wifi,
+              'bluetooth_on': status.bluetooth,
+              'mobile_data_on': status.mobileData,
+              'dnd_on': status.dnd,
+              'location_on': status.location,
+              'current_hour_24': now.hour,
+              'schedules_count': schedulesCount,
+            }),
+          )
+          .timeout(const Duration(seconds: 3));
+
+      if (resp.statusCode == 200) {
+        final data = jsonDecode(resp.body) as Map<String, dynamic>;
+        final recs = (data['recommendations'] as List<dynamic>? ?? [])
+            .map((e) => AiInsightRecommendation.fromJson(e as Map<String, dynamic>))
+            .toList();
+        return AiInsightsData(
+          efficiencyScore: (data['efficiency_score'] as num?)?.toInt() ?? 75,
+          estimatedOvernightMahDrain:
+              (data['estimated_overnight_mah_drain'] as num?)?.toDouble() ?? 180.0,
+          estimatedBatteryPctSaved:
+              (data['estimated_battery_pct_saved'] as num?)?.toDouble() ?? 4.0,
+          aiSummary: data['ai_summary']?.toString() ?? '',
+          recommendations: recs,
+          fromCloud: true,
+        );
+      }
+    } catch (_) {}
+
+    // On-device AI insights fallback
+    double drainPerHr = 0;
+    int active = 0;
+    if (status.wifi) {
+      drainPerHr += 24;
+      active++;
+    }
+    if (status.bluetooth) {
+      drainPerHr += 14.5;
+      active++;
+    }
+    if (status.mobileData) {
+      drainPerHr += 38;
+      active++;
+    }
+    if (status.location) {
+      drainPerHr += 18;
+      active++;
+    }
+    final overnightMah = double.parse((drainPerHr * 7.5).toStringAsFixed(1));
+    final pctSaved = double.parse(((overnightMah / 45.0).clamp(0, 28)).toStringAsFixed(1));
+    final score = (100 - active * 14 + (status.dnd ? 10 : 0)).clamp(15, 100);
+
+    return AiInsightsData(
+      efficiencyScore: score,
+      estimatedOvernightMahDrain: overnightMah,
+      estimatedBatteryPctSaved: pctSaved,
+      aiSummary:
+          '$active radios currently active. Scheduling an 11:30 PM shutoff saves ~$overnightMah mAh ($pctSaved% battery) overnight.',
+      recommendations: [
+        AiInsightRecommendation(
+          title: 'Nightly Deep-Sleep Radio Cut',
+          subtitle: 'Cut Wi-Fi, Bluetooth & Mobile Data at 11:30 PM to save ~$pctSaved% battery.',
+          suggestedTime12h: '11:30 PM',
+          targets: ['wifi', 'bluetooth', 'mobile_data', 'dnd'],
+          priority: 'high',
+        ),
+        AiInsightRecommendation(
+          title: 'Quick 30-Min Focus Shield',
+          subtitle: 'Silence notifications & cut Bluetooth in 30 minutes.',
+          suggestedTime12h: 'In 30 mins',
+          targets: ['bluetooth', 'dnd'],
+          priority: 'medium',
+        ),
+      ],
+      fromCloud: false,
+    );
+  }
+
+  Future<void> syncSchedule(String deviceId, RadioSchedule schedule) async {
+    try {
+      await http
+          .post(
+            Uri.parse('$baseUrl/api/schedules/$deviceId'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode(schedule.toJson()),
+          )
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {}
+  }
+
+  Future<void> deleteScheduleRemote(String deviceId, String scheduleId) async {
+    try {
+      await http
+          .delete(Uri.parse('$baseUrl/api/schedules/$deviceId/$scheduleId'))
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {}
+  }
+}
