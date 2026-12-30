@@ -63,14 +63,28 @@ class AiInsightsData {
   final bool fromCloud;
 }
 
+class GeminiVerifyResult {
+  GeminiVerifyResult({
+    required this.ok,
+    required this.model,
+    required this.message,
+  });
+
+  final bool ok;
+  final String model;
+  final String message;
+}
+
 class AiBackendService {
   AiBackendService({
     this.baseUrl = 'http://10.0.2.2:8080',
     this.geminiApiKey = '',
+    this.geminiModel = 'gemini-2.5-flash',
   });
 
   String baseUrl;
   String geminiApiKey;
+  String geminiModel;
 
   Future<bool> checkHealth() async {
     try {
@@ -83,31 +97,62 @@ class AiBackendService {
     }
   }
 
-  Future<bool> testGeminiKey(String apiKey) async {
+  Future<GeminiVerifyResult> testGeminiKey(String apiKey) async {
     final trimmed = apiKey.trim();
-    if (trimmed.isEmpty) return false;
+    if (trimmed.isEmpty) {
+      return GeminiVerifyResult(
+        ok: false,
+        model: geminiModel,
+        message: 'API key is empty.',
+      );
+    }
     try {
       final url = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=$trimmed',
+        'https://generativelanguage.googleapis.com/v1beta/models?key=$trimmed',
       );
-      final resp = await http
-          .post(
-            url,
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'contents': [
-                {
-                  'parts': [
-                    {'text': 'Reply with OK'}
-                  ]
-                }
-              ],
-            }),
-          )
-          .timeout(const Duration(seconds: 6));
-      return resp.statusCode == 200;
-    } catch (_) {
-      return false;
+      final resp = await http.get(url).timeout(const Duration(seconds: 10));
+      if (resp.statusCode == 200) {
+        final data = jsonDecode(resp.body) as Map<String, dynamic>;
+        final models = (data['models'] as List<dynamic>? ?? [])
+            .map((m) => (m['name']?.toString() ?? '').replaceFirst('models/', ''))
+            .where((name) => name.isNotEmpty)
+            .toList();
+
+        const preferred = [
+          'gemini-3.5-flash',
+          'gemini-3.0-flash',
+          'gemini-2.5-flash',
+          'gemini-2.0-flash',
+          'gemini-1.5-flash',
+        ];
+        String chosen = preferred.firstWhere(
+          (p) => models.contains(p),
+          orElse: () => models.firstWhere(
+            (m) => m.contains('flash') && !m.contains('embedding'),
+            orElse: () => models.isNotEmpty ? models.first : 'gemini-2.5-flash',
+          ),
+        );
+        geminiModel = chosen;
+        return GeminiVerifyResult(
+          ok: true,
+          model: chosen,
+          message: 'Verified! Active model: $chosen',
+        );
+      }
+
+      String detail = 'HTTP ${resp.statusCode}';
+      try {
+        final err = jsonDecode(resp.body) as Map<String, dynamic>;
+        final msg = err['error']?['message']?.toString();
+        if (msg != null && msg.isNotEmpty) detail = '$detail: $msg';
+      } catch (_) {}
+      return GeminiVerifyResult(ok: false, model: geminiModel, message: detail);
+    } catch (e) {
+      return GeminiVerifyResult(
+        ok: false,
+        model: geminiModel,
+        message: 'Network error: $e',
+      );
     }
   }
 
@@ -166,36 +211,42 @@ class AiBackendService {
     String prompt,
     DateTime now,
   ) async {
-    try {
-      final url = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=${geminiApiKey.trim()}',
-      );
-      final systemPrompt =
-          'You are NetPulse AI Android radio automation planner. Current local time: ${now.hour}:${now.minute.toString().padLeft(2, '0')}. '
-          'Extract radio automation from the user command. Return strict JSON only with keys: '
-          'label (string), execute_now (boolean, true if user wants immediate execution like "now", "right now", "immediately"), '
-          'hour_12 (1..12), minute (0..59), period ("AM" or "PM"), '
-          'targets (non-empty array from: wifi, bluetooth, mobile_data, dnd, location, hotspot, nfc, airplane_mode), '
-          'action ("turn_off" or "turn_on"), repeat_daily (boolean), explanation (string).';
+    final modelsToTry = <String>{
+      geminiModel,
+      'gemini-2.5-flash',
+      'gemini-2.0-flash',
+    }.toList();
+    final systemPrompt =
+        'You are NetPulse AI Android radio automation planner. Current local time: ${now.hour}:${now.minute.toString().padLeft(2, '0')}. '
+        'Extract radio automation from the user command. Return strict JSON only with keys: '
+        'label (string), execute_now (boolean, true if user wants immediate execution like "now", "right now", "immediately"), '
+        'hour_12 (1..12), minute (0..59), period ("AM" or "PM"), '
+        'targets (non-empty array from: wifi, bluetooth, mobile_data, dnd, location, hotspot, nfc, airplane_mode), '
+        'action ("turn_off" or "turn_on"), repeat_daily (boolean), explanation (string).';
 
-      final resp = await http
-          .post(
-            url,
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'contents': [
-                {
-                  'parts': [
-                    {'text': '$systemPrompt\nUser: $prompt'}
-                  ]
-                }
-              ],
-              'generationConfig': {'responseMimeType': 'application/json'},
-            }),
-          )
-          .timeout(const Duration(seconds: 7));
+    for (final modelId in modelsToTry) {
+      try {
+        final url = Uri.parse(
+          'https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=${geminiApiKey.trim()}',
+        );
+        final resp = await http
+            .post(
+              url,
+              headers: {'Content-Type': 'application/json'},
+              body: jsonEncode({
+                'contents': [
+                  {
+                    'parts': [
+                      {'text': '$systemPrompt\nUser: $prompt'}
+                    ]
+                  }
+                ],
+                'generationConfig': {'responseMimeType': 'application/json'},
+              }),
+            )
+            .timeout(const Duration(seconds: 8));
 
-      if (resp.statusCode == 200) {
+        if (resp.statusCode == 200) {
         final body = jsonDecode(resp.body) as Map<String, dynamic>;
         final rawText =
             body['candidates'][0]['content']['parts'][0]['text'] as String;
@@ -218,13 +269,15 @@ class AiBackendService {
         return AiParsedScheduleResult(
           schedule: schedule,
           explanation: parsed['explanation']?.toString() ??
-              'Planned by Gemini 3.5 Flash.',
+              'Planned by $modelId.',
           confidence: 0.99,
-          source: 'gemini-3.5-flash',
+          source: modelId,
           executeNow: executeNow,
         );
       }
-    } catch (_) {}
+        if (resp.statusCode != 404) break;
+      } catch (_) {}
+    }
     return null;
   }
 

@@ -25,6 +25,7 @@ class NetPulseProvider extends ChangeNotifier {
   String backendUrl = 'http://10.0.2.2:8080';
   String geminiApiKey = '';
   bool geminiAgentEnabled = true;
+  String geminiModel = 'gemini-2.5-flash';
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
@@ -32,8 +33,14 @@ class NetPulseProvider extends ChangeNotifier {
     _ai.baseUrl = backendUrl;
     geminiApiKey = prefs.getString('gemini_api_key') ?? '';
     geminiAgentEnabled = prefs.getBool('gemini_agent_enabled') ?? true;
+    geminiModel = prefs.getString('gemini_model') ?? 'gemini-2.5-flash';
     _ai.geminiApiKey = geminiApiKey;
-    await _native.setGeminiConfig(apiKey: geminiApiKey, enabled: geminiAgentEnabled);
+    _ai.geminiModel = geminiModel;
+    await _native.setGeminiConfig(
+      apiKey: geminiApiKey,
+      enabled: geminiAgentEnabled,
+      model: geminiModel,
+    );
 
     deviceId = prefs.getString('device_id') ??
         'np-${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
@@ -70,7 +77,7 @@ class NetPulseProvider extends ChangeNotifier {
     await refreshAll();
   }
 
-  Future<bool> saveGeminiSettings({
+  Future<GeminiVerifyResult> saveGeminiSettings({
     required String apiKey,
     required bool agentEnabled,
     bool verify = false,
@@ -81,12 +88,28 @@ class NetPulseProvider extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('gemini_api_key', geminiApiKey);
     await prefs.setBool('gemini_agent_enabled', geminiAgentEnabled);
-    await _native.setGeminiConfig(apiKey: geminiApiKey, enabled: geminiAgentEnabled);
-    notifyListeners();
-    if (verify && geminiApiKey.isNotEmpty) {
-      return _ai.testGeminiKey(geminiApiKey);
+
+    GeminiVerifyResult result = GeminiVerifyResult(
+      ok: geminiApiKey.isNotEmpty,
+      model: geminiModel,
+      message: 'Saved.',
+    );
+
+    if (verify) {
+      result = await _ai.testGeminiKey(geminiApiKey);
+      if (result.ok) {
+        geminiModel = result.model;
+        await prefs.setString('gemini_model', geminiModel);
+      }
     }
-    return geminiApiKey.isNotEmpty;
+
+    await _native.setGeminiConfig(
+      apiKey: geminiApiKey,
+      enabled: geminiAgentEnabled,
+      model: geminiModel,
+    );
+    notifyListeners();
+    return result;
   }
 
   Future<Map<String, String>> executeTargetsNow(

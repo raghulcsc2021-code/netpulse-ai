@@ -59,7 +59,11 @@ class FakeNativeRadioService extends NativeRadioService {
   Future<void> requestRuntimePermissions() async {}
 
   @override
-  Future<void> setGeminiConfig({required String apiKey, required bool enabled}) async {}
+  Future<void> setGeminiConfig({
+    required String apiKey,
+    required bool enabled,
+    String model = 'gemini-2.5-flash',
+  }) async {}
 }
 
 void main() {

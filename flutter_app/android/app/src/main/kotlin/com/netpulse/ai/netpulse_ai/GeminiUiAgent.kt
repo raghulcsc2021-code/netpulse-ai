@@ -14,14 +14,23 @@ import java.util.concurrent.Executors
 object GeminiUiAgent {
     private const val KEY_API_KEY = "gemini_api_key"
     private const val KEY_AGENT_ENABLED = "gemini_ui_agent_enabled"
+    private const val KEY_MODEL = "gemini_model"
     private val executor = Executors.newSingleThreadExecutor()
 
-    fun saveConfig(context: Context, apiKey: String, enabled: Boolean) {
+    fun saveConfig(context: Context, apiKey: String, enabled: Boolean, model: String = "gemini-2.5-flash") {
         context.getSharedPreferences(RadioController.PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_API_KEY, apiKey.trim())
             .putBoolean(KEY_AGENT_ENABLED, enabled)
+            .putString(KEY_MODEL, model.trim().ifEmpty { "gemini-2.5-flash" })
             .apply()
+    }
+
+    fun getModel(context: Context): String {
+        return context.getSharedPreferences(RadioController.PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_MODEL, "gemini-2.5-flash")
+            ?.trim()
+            ?.ifEmpty { "gemini-2.5-flash" } ?: "gemini-2.5-flash"
     }
 
     fun getApiKey(context: Context): String {
@@ -90,10 +99,12 @@ Return strict JSON only: {"click_index": <int or -1 if nothing to click>, "reaso
 
         executor.execute {
             var chosen: AccessibilityNodeInfo? = null
-            try {
-                val url = URL(
-                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=$apiKey"
-                )
+            val modelsToTry = listOf(getModel(context), "gemini-2.5-flash", "gemini-2.0-flash").distinct()
+            for (modelId in modelsToTry) {
+                try {
+                    val url = URL(
+                        "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$apiKey"
+                    )
                 val conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     connectTimeout = 5000
@@ -137,9 +148,14 @@ Return strict JSON only: {"click_index": <int or -1 if nothing to click>, "reaso
                     if (clickIdx in entries.indices) {
                         chosen = entries[clickIdx].node
                     }
+                    conn.disconnect()
+                    break
                 }
+                val code = conn.responseCode
                 conn.disconnect()
+                if (code != 404) break
             } catch (_: Exception) {
+            }
             }
             callback(chosen)
         }

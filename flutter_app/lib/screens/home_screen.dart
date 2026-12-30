@@ -679,7 +679,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   onPressed: () async {
                     final messenger = ScaffoldMessenger.of(context);
-                    final ok = await provider.saveGeminiSettings(
+                    final res = await provider.saveGeminiSettings(
                       apiKey: _geminiKeyController.text,
                       agentEnabled: provider.geminiAgentEnabled,
                       verify: true,
@@ -687,13 +687,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     if (mounted) {
                       messenger.showSnackBar(
                         SnackBar(
-                          content: Text(
-                            ok
-                                ? 'Gemini 3.5 Flash API Key verified & saved!'
-                                : 'Saved key (verification failed — check key/network)',
-                          ),
+                          content: Text(res.message),
                           backgroundColor:
-                              ok ? const Color(0xFF059669) : const Color(0xFFB45309),
+                              res.ok ? const Color(0xFF059669) : const Color(0xFFB45309),
                         ),
                       );
                     }

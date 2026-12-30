@@ -84,11 +84,16 @@ class NativeRadioService {
     } catch (_) {}
   }
 
-  Future<void> setGeminiConfig({required String apiKey, required bool enabled}) async {
+  Future<void> setGeminiConfig({
+    required String apiKey,
+    required bool enabled,
+    String model = 'gemini-2.5-flash',
+  }) async {
     try {
       await _channel.invokeMethod('setGeminiConfig', {
         'apiKey': apiKey,
         'enabled': enabled,
+        'model': model,
       });
     } catch (_) {}
   }

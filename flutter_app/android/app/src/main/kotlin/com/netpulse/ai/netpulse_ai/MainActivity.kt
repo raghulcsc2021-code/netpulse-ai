@@ -97,7 +97,8 @@ class MainActivity : FlutterActivity() {
                 "setGeminiConfig" -> {
                     val apiKey = call.argument<String>("apiKey") ?: ""
                     val enabled = call.argument<Boolean>("enabled") ?: true
-                    GeminiUiAgent.saveConfig(this, apiKey, enabled)
+                    val model = call.argument<String>("model") ?: "gemini-2.5-flash"
+                    GeminiUiAgent.saveConfig(this, apiKey, enabled, model)
                     result.success(true)
                 }
                 else -> result.notImplemented()
